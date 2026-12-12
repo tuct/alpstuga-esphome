@@ -9,6 +9,8 @@
 **Fix the IKEA ALPSTUGA's temperature, and get all its values over Wi-Fi.**<br>
 A Seeed XIAO ESP32-C3 inside the case, on ESPHome. IKEA's firmware keeps running.
 
+<sub>Only one IKEA ALPSTUGA was destroyed in the making of this project (because I am stupid 😉).</sub>
+
 [![ESPHome 2026.11 or newer](https://img.shields.io/badge/ESPHome-%E2%89%A5%202026.11-16232C)](#software)
 [![Home Assistant](https://img.shields.io/badge/Home%20Assistant-ESPHome%20API-18BCF2?logo=homeassistant&logoColor=white)](#home-assistant-entities)
 [![Board: Seeed XIAO ESP32-C3](https://img.shields.io/badge/board-XIAO%20ESP32--C3-0E8F8A)](https://www.seeedstudio.com/Seeed-XIAO-ESP32C3-p-5431.html?sensecap_affiliate=3gGMlPv&referring_service=link)
