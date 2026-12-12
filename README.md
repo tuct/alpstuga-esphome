@@ -1,13 +1,15 @@
 # ALPSTUGA esphome - with temperature fix 
  
-> **The corrected temperature only shows up in Home Assistant (through ESPHome), not on
-> the ALPSTUGA's own display.** The display keeps showing IKEA's uncorrected value.
+> **The offset can only be set from Home Assistant (through ESPHome), not on the device
+> itself.** The corrected temperature then also shows on the ALPSTUGA's own display.
 
 The IKEA ALPSTUGA air quality sensor reads about 1.7 °C too high. This project adds a
 Seeed XIAO ESP32-C3 inside the case. It adds two things:
 
 - **A temperature offset you can set.** The XIAO writes its own offset into the SEN63C
-  sensor, and you adjust it from Home Assistant. IKEA's firmware keeps working unchanged.
+  sensor, and you adjust it from Home Assistant. The sensor applies the offset itself, so
+  the ALPSTUGA's display shows the corrected temperature too. IKEA's firmware keeps
+  working unchanged.
 - **Wi-Fi.** All values (PM1.0 to PM10, humidity, temperature, CO₂) become available over
   Wi-Fi through ESPHome and Home Assistant, alongside Matter over Thread. The XIAO reads
   them from the requests that IKEA's MCU already makes, so this adds no traffic on the
@@ -15,7 +17,7 @@ Seeed XIAO ESP32-C3 inside the case. It adds two things:
 
 **Not possible:**
 
-- Showing the corrected temperature on the device's display (see above).
+- Setting the offset on the device itself: only from Home Assistant (see above).
 - Switching the display on or off. The display belongs to IKEA's MCU, and the XIAO only
   shares the sensor bus with it.
 
@@ -24,7 +26,8 @@ the ALPSTUGA, so after this mod the raw reading is even higher than the original
 The offset compensates for that as well: measure the right value with the XIAO installed
 and the case closed (see [Tuning the offset](#tuning-the-offset)).
 
-Not checked yet: whether the ALPSTUGA's Matter values include the correction.
+Not checked yet: whether the ALPSTUGA's Matter values include the correction. They most
+likely do, since the MCU reads the same corrected value it shows on the display.
 
 ![ALPSTUGA opened, with the XIAO wired in](images/alpstuga-xiao-overview.png)
 
