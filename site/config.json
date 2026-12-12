@@ -1,0 +1,20 @@
+{
+  "repo": "alpstuga-esphome",
+  "title": "ALPSTUGA ESPHome",
+  "homeTitle": "IKEA ALPSTUGA: temperature fix and Wi-Fi with ESPHome",
+  "description": "Fix the IKEA ALPSTUGA's temperature reading, and get its PM2.5, CO₂, humidity and temperature in Home Assistant over Wi-Fi: a Seeed XIAO ESP32-C3 with ESPHome inside the case.",
+  "logo": "images/logo/alpstuga-esphome.svg",
+  "favicon": "images/logo/alpstuga-esphome.svg",
+  "ogImage": "images/social-preview.png",
+  "offsite": [],
+  "sidebar": [
+    ["On GitHub", [
+      ["The component and config", "https://github.com/tuct/alpstuga-esphome/tree/main/esphome"]
+    ]],
+    ["More projects", [
+      ["Levoit ESPHome: local firmware", "https://tuct.github.io/levoit/"],
+      ["Levoit ESPHome for Home Assistant", "https://tuct.github.io/levoit-esphome-ha/"],
+      ["Room Climate for Home Assistant", "https://tuct.github.io/room-climate-ha/"]
+    ]]
+  ]
+}

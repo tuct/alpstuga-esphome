@@ -14,6 +14,7 @@ A Seeed XIAO ESP32-C3 inside the case, on ESPHome. IKEA's firmware keeps running
 [![ESPHome 2026.11 or newer](https://img.shields.io/badge/ESPHome-%E2%89%A5%202026.11-16232C)](#software)
 [![Home Assistant](https://img.shields.io/badge/Home%20Assistant-ESPHome%20API-18BCF2?logo=homeassistant&logoColor=white)](#home-assistant-entities)
 [![Board: Seeed XIAO ESP32-C3](https://img.shields.io/badge/board-XIAO%20ESP32--C3-0E8F8A)](https://www.seeedstudio.com/Seeed-XIAO-ESP32C3-p-5431.html?sensecap_affiliate=3gGMlPv&referring_service=link)
+[![Docs](https://img.shields.io/badge/docs-tuct.github.io%2Falpstuga--esphome-0E8F8A)](https://tuct.github.io/alpstuga-esphome/)
 [![License](https://img.shields.io/github/license/tuct/alpstuga-esphome?color=6B7A83)](./LICENSE)
 
 [![Support me on Ko-fi](https://ko-fi.com/img/githubbutton_sm.svg)](https://ko-fi.com/P4P721ETB5)
@@ -239,6 +240,7 @@ XIAO's own heat adds to IKEA's error: in the build shown, the result was −5 °
 | `esphome/secrets.example.yaml` | Template for `secrets.yaml` |
 | `decode_sen6x.py`, `i2c_start.txt` | Capture decoder and the original capture |
 | `images/` | Photos and the logo |
+| `site/` | The docs site, [tuct.github.io/alpstuga-esphome](https://tuct.github.io/alpstuga-esphome/), built from this README |
 
 ## More projects
 

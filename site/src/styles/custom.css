@@ -1,0 +1,17 @@
+/* the projects' teal, light and dark (as on tuct.github.io/levoit) */
+:root {
+  --sl-color-accent-low: #0b3b39;
+  --sl-color-accent: #14a39d;
+  --sl-color-accent-high: #a8ece6;
+}
+:root[data-theme='light'] {
+  --sl-color-accent-low: #c9efec;
+  --sl-color-accent: #0e8f8a;
+  --sl-color-accent-high: #0a4f4c;
+}
+.sl-markdown-content table { font-size: var(--sl-text-sm); }
+.sl-markdown-content img { border-radius: 8px; }
+/* the README's centred header: badges in a row, not one per line */
+.sl-markdown-content div[align='center'] { text-align: center; }
+.sl-markdown-content div[align='center'] p a { display: inline-block; margin: 0 2px; }
+.sl-markdown-content div[align='center'] img { display: inline-block; }
