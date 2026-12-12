@@ -1,27 +1,46 @@
-# ALPSTUGA esphome - with temperature fix 
- 
-> **The offset can only be set from Home Assistant (through ESPHome), not on the device
-> itself.** The corrected temperature then shows everywhere: in Home Assistant, on the
-> ALPSTUGA's own display and in IKEA's Matter over Thread values.
->
-> **Everything else stays untouched.** IKEA's firmware, the display, the buttons and
-> Matter over Thread keep working exactly as before.
+<a name="readme-top"></a>
 
-The IKEA ALPSTUGA air quality sensor reads about 1.7 °C too high. This project adds a
-Seeed XIAO ESP32-C3 inside the case. It adds two things:
+<div align="center">
 
-- **A temperature offset you can set.** The XIAO writes its own offset into the SEN63C
-  sensor, and you adjust it from Home Assistant. The sensor applies the offset itself, so
-  the ALPSTUGA's display and its Matter over Thread values show the corrected temperature
-  too.
-- **Wi-Fi.** All values (PM1.0 to PM10, humidity, temperature, CO₂) become available over
-  Wi-Fi through ESPHome and Home Assistant, alongside Matter over Thread. The XIAO reads
-  them from the requests that IKEA's MCU already makes, so this adds no traffic on the
-  bus.
+<img src="./images/logo/alpstuga-esphome.svg" width="112" alt="ALPSTUGA ESPHome logo: a teal, pill-shaped ALPSTUGA with a thermometer, a minus sign and Wi-Fi waves">
+
+# ALPSTUGA ESPHome
+
+**Fix the IKEA ALPSTUGA's temperature, and get all its values over Wi-Fi.**<br>
+A Seeed XIAO ESP32-C3 inside the case, on ESPHome. IKEA's firmware keeps running.
+
+[![ESPHome 2026.11 or newer](https://img.shields.io/badge/ESPHome-%E2%89%A5%202026.11-16232C)](#software)
+[![Home Assistant](https://img.shields.io/badge/Home%20Assistant-ESPHome%20API-18BCF2?logo=homeassistant&logoColor=white)](#home-assistant-entities)
+[![Board: Seeed XIAO ESP32-C3](https://img.shields.io/badge/board-XIAO%20ESP32--C3-0E8F8A)](https://www.seeedstudio.com/Seeed-XIAO-ESP32C3-p-5431.html?sensecap_affiliate=3gGMlPv&referring_service=link)
+[![License](https://img.shields.io/github/license/tuct/alpstuga-esphome?color=6B7A83)](./LICENSE)
+
+[![Support me on Ko-fi](https://ko-fi.com/img/githubbutton_sm.svg)](https://ko-fi.com/P4P721ETB5)
+
+[Why](#why) · [How it works](#how-it-works) · [Hardware](#hardware) · [Wiring](#wiring) · [Software](#software) · [Tuning the offset](#tuning-the-offset) · [More projects](#more-projects)
+
+<img src="./images/alpstuga-xiao-overview.png" width="720" alt="The ALPSTUGA opened: the main board with a Seeed XIAO ESP32-C3 wired to it, and the Sensirion SEN63C module in the housing">
+
+</div>
+
+## Why
+
+The IKEA ALPSTUGA air quality sensor reads about 1.7 °C too high, and the device itself
+has no setting to correct it. Its Sensirion SEN63C sensor can take a temperature offset,
+though. This project adds a Seeed XIAO ESP32-C3 on the
+sensor's bus that writes one:
+
+- **Temperature fix.** You set the offset in Home Assistant. The sensor applies it itself,
+  so the corrected temperature shows everywhere: in Home Assistant, on the ALPSTUGA's own
+  display and in IKEA's Matter over Thread values.
+- **Wi-Fi.** All values (PM1.0 to PM10, humidity, temperature, CO₂) in Home Assistant
+  through ESPHome, alongside Matter over Thread. The XIAO reads them from the requests
+  IKEA's MCU already makes, so this adds no traffic on the bus.
+- **Everything else stays untouched.** IKEA's firmware, the display, the buttons and
+  Matter over Thread keep working exactly as before.
 
 **Not possible:**
 
-- Setting the offset on the device itself: only from Home Assistant (see above).
+- Setting the offset on the device itself: only from Home Assistant.
 - Switching the display on or off. The display belongs to IKEA's MCU, and the XIAO only
   shares the sensor bus with it.
 
@@ -30,8 +49,6 @@ the ALPSTUGA, so after this mod the raw reading is even higher than the original
 The offset compensates for that as well. In the build shown, the right offset turned out
 to be **−5 °C**, so the XIAO adds about 3.3 °C on top of IKEA's 1.7 °C. That is the
 default. Check it for your own unit (see [Tuning the offset](#tuning-the-offset)).
-
-![ALPSTUGA opened, with the XIAO wired in](images/alpstuga-xiao-overview.png)
 
 ## How it works
 
@@ -68,9 +85,14 @@ The XIAO's pins stay high-impedance except during its ~2 ms write.
 ## Hardware
 
 - IKEA ALPSTUGA
-- Seeed Studio XIAO ESP32-C3
+- [Seeed XIAO ESP32-C3](https://www.seeedstudio.com/Seeed-XIAO-ESP32C3-p-5431.html?sensecap_affiliate=3gGMlPv&referring_service=link)
 - 4 thin wires
 - 4 iFixit Opening Picks, or similar thin, flexible plastic picks
+
+<table>
+<tr><th><a href="https://www.seeedstudio.com/Seeed-XIAO-ESP32C3-p-5431.html?sensecap_affiliate=3gGMlPv&referring_service=link">Seeed XIAO ESP32-C3</a></th></tr>
+<tr><td align="center"><a href="https://www.seeedstudio.com/Seeed-XIAO-ESP32C3-p-5431.html?sensecap_affiliate=3gGMlPv&referring_service=link"><img src="./images/xiao-esp32c3.jpg" width="150" alt="Seeed XIAO ESP32-C3, top"></a></td></tr>
+</table>
 
 ### Opening the case
 
@@ -212,7 +234,15 @@ XIAO's own heat adds to IKEA's error: in the build shown, the result was −5 °
 | `esphome/components/star_injector/` | Bus listener and offset writer (C++ component) |
 | `esphome/secrets.example.yaml` | Template for `secrets.yaml` |
 | `decode_sen6x.py`, `i2c_start.txt` | Capture decoder and the original capture |
-| `images/` | Photos |
+| `images/` | Photos and the logo |
+
+## More projects
+
+Mine, for more air quality devices on ESPHome and Home Assistant:
+
+- [tuct/levoit](https://github.com/tuct/levoit): local ESPHome firmware for Levoit air purifiers and humidifiers
+- [tuct/levoit-esphome-ha](https://github.com/tuct/levoit-esphome-ha): adds Levoit devices step by step and keeps their firmware up to date
+- [tuct/room-climate-ha](https://github.com/tuct/room-climate-ha): a room's climate and air quality at a glance, with its purifiers, humidifiers and thermostat
 
 ## Disclaimer
 
@@ -222,3 +252,5 @@ affiliated with IKEA or Sensirion.
 ## License
 
 [MIT](LICENSE)
+
+<p align="right"><a href="#readme-top">Back to top</a></p>
