@@ -16,10 +16,10 @@ it writes is committed.
 
 import json
 import os
+from pathlib import Path, PurePosixPath
 import re
 import shutil
 import sys
-from pathlib import Path, PurePosixPath
 from urllib.parse import unquote
 
 SITE = Path(__file__).resolve().parent
@@ -110,7 +110,7 @@ def convert(rel, page_set, images):
     m = re.search(r"^# (.+)$", text, re.M)
     title = m.group(1).strip() if m else PurePosixPath(rel).stem
     if m:
-        text = text[: m.start()] + text[m.end():]
+        text = text[: m.start()] + text[m.end() :]
     if rel == "README.md":
         title, description = CONFIG.get("homeTitle", CONFIG["title"]), CONFIG["description"]
     else:
@@ -162,7 +162,7 @@ def check():
     for html in DIST.rglob("*.html"):
         text = html.read_text(encoding="utf-8")
         for href in re.findall(r'(?:href|src)="(' + BASE + r'[^"#?]*)', text):
-            path = DIST / unquote(href[len(BASE):])
+            path = DIST / unquote(href[len(BASE) :])
             if href != BASE and not path.is_file() and not (path / "index.html").is_file():
                 broken.setdefault(href, html.relative_to(DIST).as_posix())
     for href, page in sorted(broken.items()):
