@@ -1,0 +1,22 @@
+# Secrets: Wi-Fi, API key, OTA password. Never commit.
+secrets.yaml
+**/secrets.yaml
+
+# ESPHome build output
+.esphome/
+**/.esphome/
+.pioenvs/
+.piolibdeps/
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+
+# Editors and OS
+.vscode/
+.idea/
+*.swp
+.DS_Store
+Thumbs.db
+desktop.ini

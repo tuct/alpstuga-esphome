@@ -1,0 +1,160 @@
+# XIAO ESP32-C3 on the ALPSTUGA's MG24 <-> SEN63C bus. Adds a temperature
+# offset in STAR slot 2. IKEA's firmware uses slots 0 and 1, and slots add up.
+# Also sniffs the MG24's reads and publishes the measured values.
+# Wiring: D5 (GPIO7) = SDA, D4 (GPIO6) = SCL, GND, 5V from the ALPSTUGA's USB.
+# No pull-ups on the XIAO side: the ALPSTUGA has its own.
+substitutions:
+  name: alpstuga-star
+  friendly_name: ALPSTUGA STAR
+
+esphome:
+  name: ${name}
+  friendly_name: ${friendly_name}
+  on_boot:
+    # Push the restored HA values into the injector before its first write
+    priority: -100
+    then:
+      - lambda: |-
+          id(star).set_offset(id(t_offset).state);
+          id(star).set_time_constant((uint32_t) id(t_tau).state);
+
+esp32:
+  board: seeed_xiao_esp32c3
+  framework:
+    type: esp-idf
+
+external_components:
+  - source:
+      type: local
+      path: components
+    components: [star_injector]
+
+logger:
+
+api:
+  encryption:
+    key: !secret api_key
+
+ota:
+  - platform: esphome
+    password: !secret ota_password
+
+wifi:
+  ssid: !secret wifi_ssid
+  password: !secret wifi_password
+  ap:
+    ssid: "ALPSTUGA-STAR"
+    password: !secret wifi_ap_password
+
+captive_portal:
+
+# Debugging: http://alpstuga-star.local (or the IP) shows all values and the live log
+web_server:
+  port: 80
+  version: 3
+
+star_injector:
+  id: star
+  # Swapped against the plan: the wiring has the bus SDA on D5, SCL on D4
+  # (with GPIO6/GPIO7 the ESP saw ~20 fragments per real transaction, and NACKs)
+  sda_pin: GPIO7
+  scl_pin: GPIO6
+  slot: 2
+  offset: -1.7
+  time_constant: 1500s
+  initial_delay: 30s
+  # Host resets (0xD304) trigger a write anyway; this is a safety net
+  rewrite_interval: 60min
+  idle_time: 300ms
+  # Debugging: every sniffed transaction in hex in the log. Set false once it works.
+  log_traffic: true
+  # Decoded from the MG24's own reads (~every 10 s): no extra bus traffic.
+  # These are the values after all STAR offsets, as the ALPSTUGA reports them.
+  pm_1_0:
+    name: PM1.0
+  pm_2_5:
+    name: PM2.5
+  pm_4_0:
+    name: PM4.0
+  pm_10_0:
+    name: PM10
+  humidity:
+    name: Humidity
+  temperature:
+    name: Temperature
+  co2:
+    name: CO2
+  # What IKEA's firmware writes into its own slots
+  host_offset_slot_0:
+    name: IKEA offset slot 0
+  host_offset_slot_1:
+    name: IKEA offset slot 1
+  host_resets:
+    name: Sensor resets by MG24
+  frame_errors:
+    name: Sniffer frame errors
+  bus_transactions:
+    name: Bus transactions seen
+  # Published right after every write attempt
+  written_offset:
+    name: Offset in sensor
+  writes:
+    name: STAR writes
+  write_failures:
+    name: STAR write failures
+    icon: mdi:alert-circle-outline
+  last_result:
+    name: STAR last result
+
+number:
+  - platform: template
+    id: t_offset
+    name: Temperature offset
+    icon: mdi:thermometer-minus
+    entity_category: config
+    unit_of_measurement: "°C"
+    mode: box
+    min_value: -10
+    max_value: 10
+    step: 0.05
+    initial_value: -1.7
+    optimistic: true
+    restore_value: true
+    on_value:
+      - lambda: |-
+          id(star).set_offset(x);
+          id(star).request_write();
+
+  - platform: template
+    id: t_tau
+    name: Offset time constant
+    icon: mdi:timer-sand
+    entity_category: config
+    unit_of_measurement: s
+    mode: box
+    min_value: 0
+    max_value: 7200
+    step: 60
+    initial_value: 1500
+    optimistic: true
+    restore_value: true
+    on_value:
+      - lambda: |-
+          id(star).set_time_constant((uint32_t) x);
+          id(star).request_write();
+
+button:
+  - platform: template
+    name: Write offset now
+    icon: mdi:send
+    entity_category: config
+    on_press:
+      - lambda: id(star).request_write();
+  - platform: restart
+    name: Restart
+
+sensor:
+  - platform: wifi_signal
+    name: WiFi signal
+    entity_category: diagnostic
+    update_interval: 120s

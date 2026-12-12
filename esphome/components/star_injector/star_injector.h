@@ -1,0 +1,151 @@
+#pragma once
+
+#include "esphome/core/component.h"
+#include "esphome/core/hal.h"
+#include "esphome/components/sensor/sensor.h"
+#include "esphome/components/text_sensor/text_sensor.h"
+
+#include <driver/gpio.h>
+#include <freertos/FreeRTOS.h>
+
+namespace esphome::star_injector {
+
+enum class Result : uint8_t { NONE, OK, BUS_BUSY, ARBITRATION_LOST, NACK, SCL_STUCK, SDA_STUCK };
+
+// One sniffed transaction: the address byte, then the data bytes
+static constexpr size_t SNIFF_MAX_BYTES = 48;
+static constexpr size_t SNIFF_RING = 8;
+struct SniffedTxn {
+  uint8_t len;
+  uint8_t data[SNIFF_MAX_BYTES];
+};
+
+/// Sits on an I2C bus that another MCU owns (the ALPSTUGA's MG24 and its SEN63C).
+/// - Sniffs the host's traffic: measured values (0x0471), STAR writes (0x60B2), resets (0xD304).
+/// - Writes one STAR slot (0x60B2) after the host's traffic has been quiet for idle_time.
+/// Pins stay released (high-Z) except during the ~2 ms write.
+class StarInjector : public Component {
+ public:
+  void set_sda_pin(InternalGPIOPin *pin) { this->sda_pin_ = pin; }
+  void set_scl_pin(InternalGPIOPin *pin) { this->scl_pin_ = pin; }
+  void set_address(uint8_t address) { this->address_ = address; }
+  void set_offset(float celsius) { this->offset_ = celsius; }
+  void set_slope(float slope) { this->slope_ = slope; }
+  void set_time_constant(uint32_t seconds) { this->time_constant_ = seconds > 0xFFFF ? 0xFFFF : seconds; }
+  void set_slot(uint8_t slot) { this->slot_ = slot; }
+  void set_initial_delay(uint32_t ms) { this->initial_delay_ = ms; }
+  void set_rewrite_interval(uint32_t ms) { this->rewrite_interval_ = ms; }
+  void set_idle_time(uint32_t ms) { this->idle_time_ = ms; }
+  void set_log_traffic(bool log) { this->log_traffic_ = log; }
+
+  void set_pm_1_0_sensor(sensor::Sensor *s) { this->pm_1_0_sensor_ = s; }
+  void set_pm_2_5_sensor(sensor::Sensor *s) { this->pm_2_5_sensor_ = s; }
+  void set_pm_4_0_sensor(sensor::Sensor *s) { this->pm_4_0_sensor_ = s; }
+  void set_pm_10_0_sensor(sensor::Sensor *s) { this->pm_10_0_sensor_ = s; }
+  void set_humidity_sensor(sensor::Sensor *s) { this->humidity_sensor_ = s; }
+  void set_temperature_sensor(sensor::Sensor *s) { this->temperature_sensor_ = s; }
+  void set_co2_sensor(sensor::Sensor *s) { this->co2_sensor_ = s; }
+  void set_host_offset_sensor(uint8_t slot, sensor::Sensor *s) {
+    if (slot < 5)
+      this->host_offset_sensors_[slot] = s;
+  }
+  void set_host_resets_sensor(sensor::Sensor *s) { this->host_resets_sensor_ = s; }
+  void set_frame_errors_sensor(sensor::Sensor *s) { this->frame_errors_sensor_ = s; }
+  void set_bus_transactions_sensor(sensor::Sensor *s) { this->bus_transactions_sensor_ = s; }
+  void set_writes_sensor(sensor::Sensor *s) { this->writes_sensor_ = s; }
+  void set_written_offset_sensor(sensor::Sensor *s) { this->written_offset_sensor_ = s; }
+  void set_write_failures_sensor(sensor::Sensor *s) { this->write_failures_sensor_ = s; }
+  void set_last_result_text_sensor(text_sensor::TextSensor *s) { this->last_result_text_sensor_ = s; }
+
+  /// Queue a write for the next quiet window (after the initial delay).
+  void request_write();
+
+  uint32_t get_write_count() const { return this->write_count_; }
+  uint32_t get_fail_count() const { return this->fail_count_; }
+  const char *get_last_result() const;
+
+  void setup() override;
+  void loop() override;
+  void dump_config() override;
+  float get_setup_priority() const override { return setup_priority::BUS; }
+
+ protected:
+  static void gpio_intr(StarInjector *arg);
+  void capture_isr_();
+  void push_txn_isr_(const uint8_t *data, uint8_t len);
+
+  void drain_sniffer_();
+  void decode_(const uint8_t *data, size_t len);
+  bool words_(const uint8_t *data, size_t n_words, uint16_t *out);
+  void frame_error_();
+
+  void try_write_(uint32_t now);
+  void publish_write_state_();
+  Result write_frame_(const uint8_t *data, size_t len);
+  Result write_byte_(uint8_t value);
+  void stop_();
+  bool wait_high_(gpio_num_t pin);
+
+  InternalGPIOPin *sda_pin_{nullptr};
+  InternalGPIOPin *scl_pin_{nullptr};
+  gpio_num_t sda_{GPIO_NUM_NC};
+  gpio_num_t scl_{GPIO_NUM_NC};
+  uint32_t sda_mask_{0};
+  uint32_t scl_mask_{0};
+  uint8_t address_{0x6B};
+  float offset_{0.0f};
+  float slope_{0.0f};
+  uint16_t time_constant_{0};
+  uint8_t slot_{2};
+  uint32_t initial_delay_{30000};
+  uint32_t rewrite_interval_{3600000};
+  uint32_t idle_time_{300};
+  bool log_traffic_{false};
+
+  sensor::Sensor *pm_1_0_sensor_{nullptr};
+  sensor::Sensor *pm_2_5_sensor_{nullptr};
+  sensor::Sensor *pm_4_0_sensor_{nullptr};
+  sensor::Sensor *pm_10_0_sensor_{nullptr};
+  sensor::Sensor *humidity_sensor_{nullptr};
+  sensor::Sensor *temperature_sensor_{nullptr};
+  sensor::Sensor *co2_sensor_{nullptr};
+  sensor::Sensor *host_offset_sensors_[5]{};
+  sensor::Sensor *host_resets_sensor_{nullptr};
+  sensor::Sensor *frame_errors_sensor_{nullptr};
+  sensor::Sensor *bus_transactions_sensor_{nullptr};
+  sensor::Sensor *writes_sensor_{nullptr};
+  sensor::Sensor *written_offset_sensor_{nullptr};
+  sensor::Sensor *write_failures_sensor_{nullptr};
+  text_sensor::TextSensor *last_result_text_sensor_{nullptr};
+
+  // Injector state (loop only)
+  bool started_{false};
+  bool pending_{false};
+  uint32_t pending_since_{0};
+  uint32_t txns_at_request_{0};
+  uint32_t last_ok_ms_{0};
+  uint32_t write_count_{0};
+  uint32_t fail_count_{0};
+  uint8_t fail_byte_{0};
+  Result last_result_{Result::NONE};
+
+  // Decoder state (loop only)
+  uint16_t last_cmd_{0};
+  uint32_t host_resets_{0};
+  uint32_t frame_errors_{0};
+  uint32_t dropped_reported_{0};
+  uint32_t txns_published_{0};
+  uint32_t txns_published_ms_{0};
+
+  // Sniffer state, written by the START interrupt
+  volatile uint32_t last_edge_us_{0};
+  volatile uint32_t txn_count_{0};
+  SniffedTxn ring_[SNIFF_RING]{};
+  volatile uint8_t ring_head_{0};
+  volatile uint8_t ring_tail_{0};
+  volatile uint32_t dropped_{0};
+
+  portMUX_TYPE lock_ = portMUX_INITIALIZER_UNLOCKED;
+};
+
+}  // namespace esphome::star_injector

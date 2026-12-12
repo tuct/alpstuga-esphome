@@ -1,0 +1,218 @@
+# ALPSTUGA temperature fix and wifi - esphome
+ 
+> **The corrected temperature only shows up in Home Assistant (through ESPHome), not on
+> the ALPSTUGA's own display.** The display keeps showing IKEA's uncorrected value.
+
+The IKEA ALPSTUGA air quality sensor reads about 1.7 °C too high. This project adds a
+Seeed XIAO ESP32-C3 inside the case. It adds two things:
+
+- **A temperature offset you can set.** The XIAO writes its own offset into the SEN63C
+  sensor, and you adjust it from Home Assistant. IKEA's firmware keeps working unchanged.
+- **Wi-Fi.** All values (PM1.0 to PM10, humidity, temperature, CO₂) become available over
+  Wi-Fi through ESPHome and Home Assistant, alongside Matter over Thread. The XIAO reads
+  them from the requests that IKEA's MCU already makes, so this adds no traffic on the
+  bus.
+
+**Not possible:**
+
+- Showing the corrected temperature on the device's display (see above).
+- Switching the display on or off. The display belongs to IKEA's MCU, and the XIAO only
+  shares the sensor bus with it.
+
+**The XIAO heats the case too.** An ESP32-C3 with Wi-Fi on adds noticeable warmth inside
+the ALPSTUGA, so after this mod the raw reading is even higher than the original ~1.7 °C.
+The offset compensates for that as well: measure the right value with the XIAO installed
+and the case closed (see [Tuning the offset](#tuning-the-offset)).
+
+Not checked yet: whether the ALPSTUGA's Matter values include the correction.
+
+![ALPSTUGA opened, with the XIAO wired in](images/alpstuga-xiao-overview.png)
+
+## How it works
+
+The ALPSTUGA has an EFR32MG24 MCU, which runs Matter over Thread. It talks to a Sensirion
+SEN63C sensor at I²C address `0x6B`.
+
+The SEN6x sensors offer five temperature offset slots, numbered 0 to 4. They are set with
+the command `0x60B2`, and the offsets of all slots add up. Captures of the bus show how
+IKEA's firmware (1.0.26) uses them:
+
+| Slot | Written by | Value |
+|---|---|---|
+| 0 | IKEA, once at boot | −0.99 °C, time constant 1560 s |
+| 1 | IKEA, when the display state changes | 0 / −0.565 / −0.85 °C, time constant 1320 s |
+| 2 | **this project** | your offset, −1.7 °C by default |
+| 3, 4 | unused | |
+
+The sensor forgets these settings on reset or power loss. That is why the XIAO stays
+connected all the time and does the following:
+
+1. **It listens.** An interrupt catches each START condition on the bus and then follows
+   the whole transfer, which takes about 2.6 ms every ~10 s. The firmware decodes:
+   - the MCU's measured-value reads (`0x0471`) into sensors;
+   - IKEA's own offset writes (`0x60B2`);
+   - sensor resets (`0xD304`).
+2. **It writes slot 2.** It waits until a poll has finished and the bus has been quiet
+   for 300 ms. Then it writes the offset as a second I²C controller, with arbitration
+   detection.
+3. **It rewrites slot 2** after every sensor reset, 30 s after boot, and every 60 min as
+   a safety net.
+
+The XIAO's pins stay high-impedance except during its ~2 ms write.
+
+## Hardware
+
+- IKEA ALPSTUGA
+- Seeed Studio XIAO ESP32-C3
+- 4 thin wires
+- 4 iFixit Opening Picks, or similar thin, flexible plastic picks
+
+### Opening the case
+
+The cover is held by clips only.
+
+1. **Start at the bottom edge.** Push an opening pick into the seam between the cover and
+   the housing.
+2. **Then insert 3 more picks** along both sides, 4 in total. Insert each one; don't slide
+   a single pick around the seam. Once all four are in, the clips let go.
+
+The main board and the SEN63C module are underneath.
+
+![Where the 4 opening picks go: start at the bottom edge, then 3 more along both sides](images/opening-the-case-annotated.png)
+
+**Important: put the picks in right at the clips.** The circles below show where the clips
+sit, on the housing and on the cover. Push the picks in at these spots with quite some
+force, but gently, so the clips release without breaking.
+
+![Clip positions on the housing and the cover](images/case-clips.png)
+
+### Wiring
+
+| XIAO pin | GPIO | Connects to |
+|---|---|---|
+| D5 | GPIO7 | I²C **SDA** between the MCU and the SEN63C |
+| D4 | GPIO6 | I²C **SCL** between the MCU and the SEN63C |
+| GND | | ALPSTUGA GND |
+| 5V | | 5 V from the ALPSTUGA's USB-C input |
+
+SDA, SCL and GND are tapped on the 6-wire cable between the main board and the sensor.
+Count the wires from the red one:
+
+| Wire | Signal | XIAO pin |
+|---|---|---|
+| 1 (red) | VDD | not tapped |
+| 2 | GND | GND |
+| 3 | SDA | D5 (GPIO7) |
+| 4 | SCL | D4 (GPIO6) |
+| 5, 6 | not connected | |
+
+> **Plug the cable into the sensor with the red wire on the left**, as in the photo. The
+> cable also fits the other way round, with red on the right. The sensor still works then,
+> but the wires to tap are swapped.
+
+![Sensor cable: wires 2, 3 and 4 are tapped](images/sen63c-cable-wires.png)
+
++5 V for the XIAO comes from the solder point at the USB-C input board.
+
+![Wiring: SDA, SCL, GND at the sensor cable, +5V at the USB-C board](images/alpstuga-xiao-wiring-annotated.png)
+
+The same photo without labels: [alpstuga-xiao-wiring.png](images/alpstuga-xiao-wiring.png)
+
+Notes:
+
+- **GND is required**, even while you test with the XIAO on your PC's USB. Without it, the
+  ALPSTUGA's ground floats against your PC's at mains frequency. Both bus lines then swing
+  at 50 Hz on the XIAO's side, and nothing works.
+- **Do not add pull-up resistors.** The ALPSTUGA already has them. The bus runs at 3.3 V
+  and about 78 kHz.
+- **SDA and SCL are easy to mix up.** If the "Bus transactions seen" counter rises by
+  about 40 per 10 s instead of 2, swap `sda_pin` and `scl_pin` in the YAML.
+  Also check the cable orientation at the sensor (see above).
+- **Do not power the XIAO from USB and 5V at the same time** without a diode. To flash it
+  over USB, unplug the ALPSTUGA first, or update it over the air.
+
+### Fitting the XIAO inside
+
+1. Put the XIAO into the gap between the sensor module and the housing wall, at the
+   rounded end.
+2. Turn it so that its USB-C port faces the top of the ALPSTUGA.
+3. Close the case carefully. The wires must not get pinched and must not lie on the 5
+   buttons: 4 along the top edge of the board and 1 in the middle. Keep them only as long as needed, shorter than in the photos.
+
+![Where the XIAO goes, and the buttons to keep clear when closing](images/xiao-placement.png)
+
+## Software
+
+The config is [esphome/alpstuga-star.yaml](esphome/alpstuga-star.yaml). The custom
+component is in [esphome/components/star_injector/](esphome/components/star_injector/).
+It was tested with ESPHome 2026.11 and ESP-IDF.
+
+1. Copy [esphome/secrets.example.yaml](esphome/secrets.example.yaml) to
+   `esphome/secrets.yaml` and fill it in. Git ignores `secrets.yaml`.
+2. Flash the XIAO: `esphome run alpstuga-star.yaml`, run in the `esphome/` folder.
+3. Add the device in Home Assistant.
+
+### Home Assistant entities
+
+| Entity | Meaning |
+|---|---|
+| Temperature, Humidity, CO2, PM1.0 / 2.5 / 4.0 / 10 | What the ALPSTUGA measures, after all offsets |
+| **Temperature offset** (config) | Your offset for slot 2. It is saved on the XIAO. |
+| **Offset time constant** (config) | How gradually a new offset takes effect, in seconds |
+| Write offset now (button) | Writes slot 2 at the next quiet moment |
+| **Offset in sensor** | The offset the sensor confirmed in slot 2 |
+| STAR last result | `ok`, or the reason the last write failed |
+| STAR writes / STAR write failures | Counters |
+| IKEA offset slot 0 / 1 | IKEA's own offsets, seen when IKEA writes them |
+| Sensor resets by MG24 | How often the MCU reset the sensor; each reset triggers a rewrite |
+| Bus transactions seen, Sniffer frame errors | Bus health |
+
+### Tuning the offset
+
+The sensor applies a new offset gradually, according to the time constant. At the default
+1500 s, a new offset takes about 25 min to reach 63 % and about 75 min to apply almost
+fully.
+
+To check an offset quickly:
+
+1. Set **Offset time constant** to 0.
+2. Change **Temperature offset**.
+3. Watch **Offset in sensor** update after the next poll, which is at most about 10 s.
+   The temperature jumps at the same time.
+4. Set the time constant back to about 1500 s, so that later changes don't make the
+   reading jump.
+
+To find the right offset, put a reference thermometer next to the ALPSTUGA and let both
+settle for at least an hour. Do this with the XIAO installed and the case closed. The
+XIAO's own heat adds to IKEA's error, so the offset you need is larger than −1.7 °C.
+
+### Debugging
+
+- Set `log_traffic: true` in the YAML. Every bus transaction then appears in the log, for
+  example `Bus: D6 04 71` for a write and `Bus: D7 …` with 21 more bytes for a read.
+  Turn it off again once everything works.
+- `web_server` serves the values and the live log at `http://alpstuga-star.local`.
+- [decode_sen6x.py](decode_sen6x.py) decodes a Saleae Logic 2 I²C export (TSV or CSV)
+  into SEN6x commands, and checks the CRCs:
+  `python decode_sen6x.py i2c_start.txt`.
+  [i2c_start.txt](i2c_start.txt) is a capture from the original firmware: one boot and
+  about 6 minutes of normal operation.
+
+## Files
+
+| Path | Contents |
+|---|---|
+| `esphome/alpstuga-star.yaml` | ESPHome config for the XIAO inside the ALPSTUGA |
+| `esphome/components/star_injector/` | Bus listener and offset writer (C++ component) |
+| `esphome/secrets.example.yaml` | Template for `secrets.yaml` |
+| `decode_sen6x.py`, `i2c_start.txt` | Capture decoder and the original capture |
+| `images/` | Photos |
+
+## Disclaimer
+
+Opening the ALPSTUGA voids its warranty. You do this at your own risk. This project is not
+affiliated with IKEA or Sensirion.
+
+## License
+
+[MIT](LICENSE)
