@@ -1,15 +1,19 @@
 # ALPSTUGA esphome - with temperature fix 
  
 > **The offset can only be set from Home Assistant (through ESPHome), not on the device
-> itself.** The corrected temperature then also shows on the ALPSTUGA's own display.
+> itself.** The corrected temperature then shows everywhere: in Home Assistant, on the
+> ALPSTUGA's own display and in IKEA's Matter over Thread values.
+>
+> **Everything else stays untouched.** IKEA's firmware, the display, the buttons and
+> Matter over Thread keep working exactly as before.
 
 The IKEA ALPSTUGA air quality sensor reads about 1.7 °C too high. This project adds a
 Seeed XIAO ESP32-C3 inside the case. It adds two things:
 
 - **A temperature offset you can set.** The XIAO writes its own offset into the SEN63C
   sensor, and you adjust it from Home Assistant. The sensor applies the offset itself, so
-  the ALPSTUGA's display shows the corrected temperature too. IKEA's firmware keeps
-  working unchanged.
+  the ALPSTUGA's display and its Matter over Thread values show the corrected temperature
+  too.
 - **Wi-Fi.** All values (PM1.0 to PM10, humidity, temperature, CO₂) become available over
   Wi-Fi through ESPHome and Home Assistant, alongside Matter over Thread. The XIAO reads
   them from the requests that IKEA's MCU already makes, so this adds no traffic on the
@@ -25,9 +29,6 @@ Seeed XIAO ESP32-C3 inside the case. It adds two things:
 the ALPSTUGA, so after this mod the raw reading is even higher than the original ~1.7 °C.
 The offset compensates for that as well: measure the right value with the XIAO installed
 and the case closed (see [Tuning the offset](#tuning-the-offset)).
-
-Not checked yet: whether the ALPSTUGA's Matter values include the correction. They most
-likely do, since the MCU reads the same corrected value it shows on the display.
 
 ![ALPSTUGA opened, with the XIAO wired in](images/alpstuga-xiao-overview.png)
 
