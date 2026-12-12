@@ -26,7 +26,7 @@ A Seeed XIAO ESP32-C3 inside the case, on ESPHome. IKEA's firmware keeps running
 
 The IKEA ALPSTUGA air quality sensor reads about 1.7 °C too high, and the device itself
 has no setting to correct it. Its Sensirion SEN63C sensor can take a temperature offset,
-though. This project adds a Seeed XIAO ESP32-C3 on the
+though. This project adds a [Seeed XIAO ESP32-C3](https://www.seeedstudio.com/Seeed-XIAO-ESP32C3-p-5431.html?sensecap_affiliate=3gGMlPv&referring_service=link) on the
 sensor's bus that writes one:
 
 - **Temperature fix.** You set the offset in Home Assistant. The sensor applies it itself,
@@ -91,7 +91,9 @@ The XIAO's pins stay high-impedance except during its ~2 ms write.
 
 <table>
 <tr><th><a href="https://www.seeedstudio.com/Seeed-XIAO-ESP32C3-p-5431.html?sensecap_affiliate=3gGMlPv&referring_service=link">Seeed XIAO ESP32-C3</a></th></tr>
-<tr><td align="center"><a href="https://www.seeedstudio.com/Seeed-XIAO-ESP32C3-p-5431.html?sensecap_affiliate=3gGMlPv&referring_service=link"><img src="./images/xiao-esp32c3.jpg" width="150" alt="Seeed XIAO ESP32-C3, top"></a></td></tr>
+<tr>
+<td align="center"><a href="https://www.seeedstudio.com/Seeed-XIAO-ESP32C3-p-5431.html?sensecap_affiliate=3gGMlPv&referring_service=link"><img src="./images/xiao/xiao-esp32c3.jpg" width="150" alt="Seeed XIAO ESP32-C3, top"></a></td>
+</tr>
 </table>
 
 ### Opening the case
@@ -253,4 +255,4 @@ affiliated with IKEA or Sensirion.
 
 [MIT](LICENSE)
 
-<p align="right"><a href="#readme-top">Back to top</a></p>
+<sub>[↑ Back to top](#readme-top)</sub>
