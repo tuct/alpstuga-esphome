@@ -48,11 +48,6 @@ wifi:
 
 captive_portal:
 
-# Debugging: http://alpstuga-star.local (or the IP) shows all values and the live log
-web_server:
-  port: 80
-  version: 3
-
 star_injector:
   id: star
   # Swapped against the plan: the wiring has the bus SDA on D5, SCL on D4
@@ -60,14 +55,15 @@ star_injector:
   sda_pin: GPIO7
   scl_pin: GPIO6
   slot: 2
-  offset: -1.7
+  # Measured with the XIAO installed and the case closed
+  offset: -5.0
   time_constant: 1500s
   initial_delay: 30s
   # Host resets (0xD304) trigger a write anyway; this is a safety net
   rewrite_interval: 60min
   idle_time: 300ms
-  # Debugging: every sniffed transaction in hex in the log. Set false once it works.
-  log_traffic: true
+  # Debugging: true logs every sniffed transaction in hex
+  log_traffic: false
   # Decoded from the MG24's own reads (~every 10 s): no extra bus traffic.
   # These are the values after all STAR offsets, as the ALPSTUGA reports them.
   pm_1_0:
@@ -117,7 +113,7 @@ number:
     min_value: -10
     max_value: 10
     step: 0.05
-    initial_value: -1.7
+    initial_value: -5.0
     optimistic: true
     restore_value: true
     on_value:

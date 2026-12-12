@@ -27,8 +27,9 @@ Seeed XIAO ESP32-C3 inside the case. It adds two things:
 
 **The XIAO heats the case too.** An ESP32-C3 with Wi-Fi on adds noticeable warmth inside
 the ALPSTUGA, so after this mod the raw reading is even higher than the original ~1.7 °C.
-The offset compensates for that as well: measure the right value with the XIAO installed
-and the case closed (see [Tuning the offset](#tuning-the-offset)).
+The offset compensates for that as well. In the build shown, the right offset turned out
+to be **−5 °C**, so the XIAO adds about 3.3 °C on top of IKEA's 1.7 °C. That is the
+default. Check it for your own unit (see [Tuning the offset](#tuning-the-offset)).
 
 ![ALPSTUGA opened, with the XIAO wired in](images/alpstuga-xiao-overview.png)
 
@@ -45,7 +46,7 @@ IKEA's firmware (1.0.26) uses them:
 |---|---|---|
 | 0 | IKEA, once at boot | −0.99 °C, time constant 1560 s |
 | 1 | IKEA, when the display state changes | 0 / −0.565 / −0.85 °C, time constant 1320 s |
-| 2 | **this project** | your offset, −1.7 °C by default |
+| 2 | **this project** | your offset, −5 °C by default |
 | 3, 4 | unused | |
 
 The sensor forgets these settings on reset or power loss. That is why the XIAO stays
@@ -188,14 +189,15 @@ To check an offset quickly:
 
 To find the right offset, put a reference thermometer next to the ALPSTUGA and let both
 settle for at least an hour. Do this with the XIAO installed and the case closed. The
-XIAO's own heat adds to IKEA's error, so the offset you need is larger than −1.7 °C.
+XIAO's own heat adds to IKEA's error: in the build shown, the result was −5 °C.
 
 ### Debugging
 
 - Set `log_traffic: true` in the YAML. Every bus transaction then appears in the log, for
   example `Bus: D6 04 71` for a write and `Bus: D7 …` with 21 more bytes for a read.
   Turn it off again once everything works.
-- `web_server` serves the values and the live log at `http://alpstuga-star.local`.
+- To see the values and the live log in a browser at `http://alpstuga-star.local`, add
+  `web_server:` with `version: 3` to the YAML. It is left out to save memory.
 - [decode_sen6x.py](decode_sen6x.py) decodes a Saleae Logic 2 I²C export (TSV or CSV)
   into SEN6x commands, and checks the CRCs:
   `python decode_sen6x.py i2c_start.txt`.
