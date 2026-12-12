@@ -1,4 +1,4 @@
-# ALPSTUGA temperature fix and wifi - esphome
+# ALPSTUGA esphome - with temperature fix 
  
 > **The corrected temperature only shows up in Home Assistant (through ESPHome), not on
 > the ALPSTUGA's own display.** The display keeps showing IKEA's uncorrected value.
