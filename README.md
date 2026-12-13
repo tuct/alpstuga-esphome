@@ -249,6 +249,10 @@ It was tested with ESPHome 2026.11 and ESP-IDF.
 <img src="./images/ha-diagnostic.png" width="320" alt="The Diagnostic card in Home Assistant: bus transactions, CO2 calibration correction, CO2 last result, CO2 self-calibration in sensor, hours since fan cleaning, IKEA offset slots 0 and 1, sensor model SEN66 (bridged), sensor resets, sniffer frame errors, STAR last result, writes and failures, VOC learning backed up, WiFi signal">
 </p>
 
+*These screenshots are from the [SEN66 config](#software-for-the-sen66). With the stock
+SEN63C, there is no VOC index, NOx index, VOC learning, Reset VOC learning or Sensor
+model; everything else is the same.*
+
 | Entity | Meaning |
 |---|---|
 | Temperature, Humidity, CO2, PM1.0 / 2.5 / 4.0 / 10 | What the ALPSTUGA measures, after all offsets |
