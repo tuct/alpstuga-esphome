@@ -140,7 +140,10 @@ the reset, the start, the offset writes and the reads.
 ### Opening the case
 
 The cover is held by clips only. This video shows how to open it:
-[Opening the IKEA ALPSTUGA](https://youtu.be/h0l0PaoOuWk).
+
+[<img src="https://img.youtube.com/vi/h0l0PaoOuWk/hqdefault.jpg" width="480" alt="Video: opening the IKEA ALPSTUGA (opens on YouTube)">](https://youtu.be/h0l0PaoOuWk)
+
+*Click the picture to watch the video on YouTube.*
 
 1. **Start at the bottom edge.** Push an opening pick into the seam between the cover and
    the housing.
