@@ -126,7 +126,8 @@ slot 2 afterwards anyway. The CO₂ value takes up to about 25 s to come back af
 restart, so the display may show no CO₂ for one or two polls.
 
 Fan cleaning is the exception to the timing: the fan runs for 10 s and the sensor must
-stay idle that long, so IKEA's MCU misses one poll. The display keeps its last values.
+stay idle that long, so IKEA's MCU misses one poll. In testing, the display and Matter
+simply kept their last values.
 
 In the [capture](i2c_start.txt), IKEA's firmware never sends any of these commands: only
 the reset, the start, the offset writes and the reads.
@@ -397,9 +398,10 @@ hour of measuring to reach its accuracy. If yours stays far off after that, a
 [forced recalibration](#calibrating-co₂) fixes the offset, but not the spread.
 
 IKEA's firmware can't read a SEN66 on its own. With the bridge described below, the XIAO
-answers for it, so the ALPSTUGA's display and Matter keep working. **Experimental:** in a
-first test, IKEA's reads carried the SEN66's values with valid checksums, and outdoors the
-SEN66 read plausible outdoor values without any calibration.
+answers for it, so the ALPSTUGA's display and Matter keep working. Tested: every IKEA poll
+gets the SEN66's values with valid checksums, the display and Matter show them, and
+outdoors the SEN66 read plausible outdoor values without any calibration. Fan cleaning and
+the VOC backup across a power cycle work too.
 
 <img src="./images/sen66-test-setup.jpg" width="480" alt="Test setup: a SEN66 module, label SEN66-SIN-T, plugged into the ALPSTUGA's sensor cable next to the opened front with the XIAO wired to the board and a Saleae logic analyzer clipped on, while the display shows a reading">
 
@@ -512,7 +514,7 @@ bridge.
 | Path | Contents |
 |---|---|
 | `esphome/alpstuga-star.yaml` | ESPHome config for the XIAO inside the ALPSTUGA |
-| `esphome/alpstuga-star-sen66.yaml` | The same, with a SEN66 fitted instead of the SEN63C (experimental) |
+| `esphome/alpstuga-star-sen66.yaml` | The same, with a SEN66 fitted instead of the SEN63C |
 | `esphome/components/star_injector/` | The C++ component: bus listener, offset writer, CO₂ and sensor commands, SEN66 bridge |
 | `esphome/secrets.example.yaml` | Template for `secrets.yaml` |
 | `decode_sen6x.py`, `i2c_start.txt` | Capture decoder and the original capture |
