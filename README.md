@@ -326,6 +326,13 @@ and adds VOC and NOx:
 | VOC index, NOx index | no | yes |
 | PM, humidity, temperature | yes | yes, the same |
 
+In my test, the difference was large. At an open window, the SEN66 read **444 ppm**, close
+to the outdoor level, while the stock SEN63C read **1240 ppm**, about 800 ppm too high. That
+is far outside the SEN63C's spec, and matches other owners who report 800 ppm and more
+outdoors. Part of it may be warm-up: after more than 3 hours off, the SEN63C needs up to an
+hour of measuring to reach its accuracy. If yours stays far off after that, a
+[forced recalibration](#calibrating-co₂) fixes the offset, but not the spread.
+
 IKEA's firmware can't read a SEN66 on its own. With the bridge described below, the XIAO
 answers for it, so the ALPSTUGA's display and Matter keep working. **Experimental:** in a
 first test, IKEA's reads carried the SEN66's values with valid checksums, and outdoors the

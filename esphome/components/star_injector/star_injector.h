@@ -148,6 +148,8 @@ class StarInjector : public Component {
   uint32_t idle_time_{300};
   bool log_traffic_{false};
   bool bridge_{false};
+  // Set once the sensor reports "SEN66": only then the bridge answers for it
+  volatile bool bridge_active_{false};
 
   sensor::Sensor *pm_1_0_sensor_{nullptr};
   sensor::Sensor *pm_2_5_sensor_{nullptr};
@@ -222,6 +224,8 @@ class StarInjector : public Component {
   uint32_t bridge_last_read_ms_{0};
   uint32_t bridge_failures_{0};
   bool bridge_reading_{false};
+  enum class Detect : uint8_t { UNKNOWN, READING, SEN66, OTHER } detect_{Detect::UNKNOWN};
+  uint32_t detect_ms_{0};
   bool bridge_seen_ok_{false};
 
   // Read by the interrupt, updated by the loop with the interrupt held off

@@ -3,6 +3,7 @@
 #include "esphome/core/log.h"
 
 #include <cmath>
+#include <cstring>
 #include <esp_rom_sys.h>
 #include <esp_timer.h>
 #include <soc/gpio_reg.h>
@@ -65,6 +66,11 @@ static constexpr uint32_t BRIDGE_STANDALONE_INTERVAL_MS = 10000;
 static constexpr uint32_t BRIDGE_MAX_AGE_MS = 30000;
 // Read Measured Values SEN66: 9 words with CRC
 static constexpr size_t SEN66_REPLY_LEN = 27;
+// Get Product Name: string<32>, 16 words with CRC. Works in idle and measurement mode.
+static constexpr uint16_t CMD_GET_PRODUCT_NAME = 0xD014;
+static constexpr size_t PRODUCT_NAME_LEN = 48;
+// Product name not readable (sensor resetting, bus busy): try again after
+static constexpr uint32_t DETECT_RETRY_MS = 5000;
 
 static uint8_t crc8(uint8_t hi, uint8_t lo) {
   uint8_t crc = 0xFF;
@@ -176,7 +182,7 @@ void IRAM_ATTR StarInjector::capture_isr_() {
       this->answered_ = this->answered_ + 1;
     }
     // The host's SEN63C read command: its read follows ~20 ms later
-    if (this->bridge_ && len == 3 && data[0] == (this->address_ << 1) && data[1] == 0x04 && data[2] == 0x71)
+    if (this->bridge_active_ && len == 3 && data[0] == (this->address_ << 1) && data[1] == 0x04 && data[2] == 0x71)
       this->host_read_armed_ = true;
     this->push_txn_isr_(data, len, nack);
     this->txn_count_ = this->txn_count_ + 1;
@@ -411,7 +417,7 @@ void StarInjector::decode_(const uint8_t *data, size_t len, uint64_t nack) {
   const size_t n_words = sen66 ? 9 : 7;
   uint16_t w[9];
   if (len != 1 + n_words * 3 || !this->words_(data + 1, n_words, w)) {
-    if (this->bridge_ && !sen66)
+    if (this->bridge_active_ && !sen66)
       ESP_LOGW(TAG, "SEN66 bridge: the host got no valid answer (%s)",
                this->reply_ok_ ? "answer garbled on the bus" : "no SEN66 values yet");
     else
@@ -419,7 +425,7 @@ void StarInjector::decode_(const uint8_t *data, size_t len, uint64_t nack) {
     this->frame_error_();
     return;
   }
-  if (this->bridge_ && !sen66) {
+  if (this->bridge_active_ && !sen66) {
     // Our own answer, read back from the bus: the values come from bridge_loop_
     ESP_LOGD(TAG, "SEN66 bridge: answered the host's read (CO2 %d ppm, %.2f °C)", static_cast<int16_t>(w[6]),
              static_cast<int16_t>(w[5]) / 200.0f);
@@ -670,6 +676,63 @@ Result StarInjector::read_frame_(uint8_t *out, size_t len) {
 // ---------------------------------------------------------------- SEN66 bridge
 
 void StarInjector::bridge_loop_(uint32_t now) {
+  // Which sensor is fitted? Only a SEN66 needs the bridge; a SEN63C answers the host itself.
+  if (this->detect_ == Detect::OTHER)
+    return;
+  if (this->detect_ != Detect::SEN66) {
+    if (this->co2_phase_ != Co2Phase::NONE)
+      return;
+    if (this->detect_ == Detect::UNKNOWN) {
+      if (now - this->detect_ms_ < DETECT_RETRY_MS && this->detect_ms_ != 0)
+        return;
+      if (micros() - this->last_edge_us_ < this->idle_time_ * 1000)
+        return;
+      uint8_t frame[3] = {static_cast<uint8_t>(this->address_ << 1), CMD_GET_PRODUCT_NAME >> 8,
+                          CMD_GET_PRODUCT_NAME & 0xFF};
+      const Result res = this->write_frame_(frame, sizeof(frame));
+      if (res == Result::BUS_BUSY || res == Result::ARBITRATION_LOST)
+        return;
+      this->detect_ms_ = now;
+      if (res == Result::OK)
+        this->detect_ = Detect::READING;
+      return;
+    }
+    // READING: 20 ms execution time
+    if (now - this->detect_ms_ < 20)
+      return;
+    uint8_t buf[PRODUCT_NAME_LEN];
+    const Result res = this->read_frame_(buf, sizeof(buf));
+    if (res == Result::BUS_BUSY || res == Result::ARBITRATION_LOST)
+      return;
+    this->detect_ = Detect::UNKNOWN;
+    this->detect_ms_ = now;
+    if (res != Result::OK)
+      return;
+    char name[33] = {};
+    size_t n = 0;
+    for (size_t i = 0; i < PRODUCT_NAME_LEN; i += 3) {
+      if (crc8(buf[i], buf[i + 1]) != buf[i + 2]) {
+        ESP_LOGD(TAG, "Product name: bad CRC, trying again");
+        return;
+      }
+      name[n++] = buf[i];
+      name[n++] = buf[i + 1];
+    }
+    if (name[0] == '\0')
+      return;
+    if (strncmp(name, "SEN66", 5) == 0) {
+      this->detect_ = Detect::SEN66;
+      this->bridge_active_ = true;
+      ESP_LOGI(TAG, "Sensor is a %s: answering the host's SEN63C reads for it", name);
+    } else {
+      this->detect_ = Detect::OTHER;
+      ESP_LOGI(TAG, "Sensor is a %s: no bridge needed, values come from the host's reads", name);
+      if (this->model_text_sensor_ != nullptr)
+        this->model_text_sensor_->publish_state(name);
+    }
+    return;
+  }
+
   // Too old to hand out
   if (this->reply_ok_ && now - this->bridge_reply_ms_ > BRIDGE_MAX_AGE_MS) {
     this->reply_ok_ = false;
@@ -804,8 +867,20 @@ void StarInjector::request_co2_forced_recalibration(uint16_t reference_ppm) {
     return;
   this->frc_reference_ = reference_ppm;
   this->frc_pending_ = true;
-  ESP_LOGI(TAG, "CO2 forced recalibration to %u ppm requested", reference_ppm);
-  this->co2_result_("waiting for the next poll");
+  // FRC needs 3 min of measuring since the last start (boot, host reset, or our own restart)
+  const uint32_t measuring = millis() - this->measuring_since_ms_;
+  if (measuring < CO2_FRC_MIN_MEASURING_MS) {
+    const uint32_t left_s = (CO2_FRC_MIN_MEASURING_MS - measuring + 999) / 1000;
+    char msg[64];
+    snprintf(msg, sizeof(msg), "waiting: sensor measuring for 3 min (%" PRIu32 ":%02" PRIu32 " left)", left_s / 60,
+             left_s % 60);
+    ESP_LOGI(TAG, "CO2 forced recalibration to %u ppm requested, runs in about %" PRIu32 " s", reference_ppm,
+             left_s);
+    this->co2_result_(msg);
+  } else {
+    ESP_LOGI(TAG, "CO2 forced recalibration to %u ppm requested", reference_ppm);
+    this->co2_result_("waiting for the next poll");
+  }
 }
 
 void StarInjector::request_co2_factory_reset() {
@@ -1138,7 +1213,7 @@ void StarInjector::dump_config() {
   LOG_SENSOR("  ", "CO2", this->co2_sensor_);
   LOG_SENSOR("  ", "VOC index (SEN66)", this->voc_index_sensor_);
   LOG_SENSOR("  ", "NOx index (SEN66)", this->nox_index_sensor_);
-  ESP_LOGCONFIG(TAG, "  SEN66 bridge: %s", YESNO(this->bridge_));
+  ESP_LOGCONFIG(TAG, "  SEN66 bridge: %s", this->bridge_ ? "on if the sensor is a SEN66" : "off");
   ESP_LOGCONFIG(TAG, "  CO2 automatic self-calibration: %s",
                 this->asc_desired_ < 0 ? "not managed" : (this->asc_desired_ ? "on" : "off"));
 }
