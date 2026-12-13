@@ -300,8 +300,37 @@ history; the sensor then starts its self-calibration from scratch.
 
 The SEN66 has the same size and connector as the SEN63C, and measures CO₂ with a
 photoacoustic NDIR sensor, plus VOC and NOx. Swapping one in is tempting, but **IKEA's
-firmware doesn't work with a SEN66** (tested). It reads the sensor with `0x0471`, a
-command only the SEN63C has, while the SEN66 uses `0x0300`.
+firmware doesn't work with a SEN66** (tested).
+
+In the [capture](i2c_start.txt), IKEA's firmware sends only four commands, and only one of
+them is SEN63C-specific:
+
+| Command | What | On a SEN66 |
+|---|---|---|
+| `0xD304` | Device reset, at boot | the same |
+| `0x0021` | Start continuous measurement, at boot | the same |
+| `0x60B2` | Temperature offset, slots 0 and 1 | the same |
+| **`0x0471`** | **Read measured values, every ~10 s** | **doesn't exist**: the SEN66 uses `0x0300` |
+
+It never checks which sensor is fitted (Get Product Name, `0xD014`). So on a SEN66 it
+resets, starts and configures the sensor correctly, and then never gets a value.
+
+The two read replies also differ:
+
+| Word | SEN63C `0x0471` (7 words) | SEN66 `0x0300` (9 words) |
+|---|---|---|
+| 1 to 4 | PM1.0, PM2.5, PM4.0, PM10 (uint16, ÷10) | the same |
+| 5 | Humidity (int16, ÷100) | the same |
+| 6 | Temperature (int16, ÷200) | the same |
+| 7 | **CO₂ (int16, unknown = `0x7FFF`)** | VOC index (int16, ÷10) |
+| 8 | | NOx index (int16, ÷10) |
+| 9 | | **CO₂ (uint16, unknown = `0xFFFF`)** |
+
+So the XIAO can't fix this by sending `0x0300` for IKEA: IKEA reads 7 words and would get
+the VOC index where it expects CO₂. On a shared open-drain bus the XIAO also can't rewrite
+IKEA's command or the sensor's reply; it can only pull bits low. A fix would need the XIAO
+to answer IKEA's `0x0471` reads itself, in the SEN63C format, from its own `0x0300` reads
+of the SEN66. That is not built yet.
 
 The `star_injector` component still decodes the SEN66's `0x0300` reads, with the optional
 `voc_index`, `nox_index` and `model` entries, for a host that does poll a SEN66. The
