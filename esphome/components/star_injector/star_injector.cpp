@@ -248,6 +248,9 @@ void StarInjector::loop() {
   this->drain_sniffer_();
 
   const uint32_t now = millis();
+  // The bridge runs from boot on; everything else waits for the initial delay
+  if (this->bridge_)
+    this->bridge_loop_(now);
   if (!this->started_) {
     if (now < this->initial_delay_)
       return;
@@ -264,8 +267,6 @@ void StarInjector::loop() {
     this->try_write_(now);
 
   this->co2_loop_(now);
-  if (this->bridge_)
-    this->bridge_loop_(now);
 }
 
 // ---------------------------------------------------------------- decoder (loop)
@@ -674,8 +675,10 @@ void StarInjector::bridge_loop_(uint32_t now) {
     this->reply_ok_ = false;
     ESP_LOGW(TAG, "SEN66 bridge: no fresh values, the host gets none until the next read");
   }
-  // The sensor is idle during a CO2 sequence; it is started again before the next poll
-  if (!this->started_ || this->co2_phase_ != Co2Phase::NONE) {
+  // No initial delay here: that one is for the offset write. The host should get values
+  // from its first polls. The sensor is idle during a CO2 sequence and started again before
+  // the next poll.
+  if (this->co2_phase_ != Co2Phase::NONE) {
     this->bridge_reading_ = false;
     return;
   }
