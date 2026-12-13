@@ -50,9 +50,11 @@ to the sensor's I²C bus and changes them from Home Assistant:
 - **Values over Wi-Fi.** PM1.0 to PM10, humidity, temperature and CO₂ reach Home Assistant
   through ESPHome, in addition to Matter over Thread. The XIAO decodes the reads that IKEA's
   MCU already makes, so it adds no traffic on the bus.
+- **Sensor care.** The XIAO cleans the sensor's fan once a week, which the SEN6x doesn't do
+  by itself, and can correct CO₂ for your altitude or the air pressure.
 - **Optional: a SEN66 instead of the SEN63C.** It measures CO₂ more accurately and adds a
-  VOC and a NOx index. IKEA's display and Matter keep working: see
-  [Using a SEN66](#using-a-sen66).
+  VOC and a NOx index, and the XIAO keeps the VOC learning across resets. IKEA's display
+  and Matter keep working: see [Using a SEN66](#using-a-sen66).
 
 **Not possible:**
 
@@ -89,7 +91,8 @@ connected all the time and does the following:
    the whole transfer, which takes about 2.6 ms every ~10 s. The firmware decodes:
    - the MCU's measured-value reads (`0x0471`) into sensors;
    - IKEA's own offset writes (`0x60B2`);
-   - sensor resets (`0xD304`).
+   - sensor resets (`0xD304`), after which it sets everything again that the sensor forgot;
+   - fan cleanings by IKEA (`0x5607`), see [Fan cleaning](#fan-cleaning).
 2. **It writes slot 2.** It waits until a poll has finished and the bus has been quiet
    for 300 ms. Then it writes the offset as a second I²C controller, with arbitration
    detection.
@@ -318,8 +321,9 @@ outdoor value even with a full draught, wait longer instead of calibrating early
 The recalibration is stored in the sensor and survives power cycles. The XIAO runs it on the
 next poll after the button press, unless the sensor was started less than 3 minutes ago
 (power-up, reset, or another CO₂ command): then it waits until 3 minutes have passed, as
-the datasheet asks. **CO2 last result** shows the time left. For best accuracy, run the ALPSTUGA for at least 12 hours first: the
-datasheet specifies the SEN63C's accuracy after 12 hours of operation.
+the datasheet asks. **CO2 last result** shows the time left. For best accuracy, run the
+ALPSTUGA for at least 12 hours first: the datasheet specifies the SEN63C's accuracy after
+12 hours of operation.
 
 Leave **CO2 self-calibration** on afterwards, and air the room now and then; ASC then keeps
 the calibration correct. Turn it off only if the ALPSTUGA never sees fresh air, for example
@@ -433,6 +437,10 @@ Flash [esphome/alpstuga-star-sen66.yaml](esphome/alpstuga-star-sen66.yaml) inste
 | Reset VOC learning (button) | Forgets the backup; see below |
 | Sensor model | `SEN66 (bridged)` once the bridge reads the SEN66 |
 
+The temperature offset, the CO₂ commands, fan cleaning and pressure compensation work the
+same as on the SEN63C. Check the offset again with a reference thermometer: the SEN66 may
+heat the case differently.
+
 ### VOC learning and tuning
 
 The VOC index can't be calibrated against a reference like CO₂. It is relative: the sensor
@@ -454,9 +462,6 @@ The VOC and NOx algorithms take the same `algorithm_tuning:` options as in ESPHo
 [alpstuga-star-sen66.yaml](esphome/alpstuga-star-sen66.yaml) and Sensirion's VOC and NOx
 index application notes. The sensor forgets them at every reset, so the XIAO sets them
 again, and keeps the learned VOC state across the change.
-
-The temperature offset and the CO₂ commands work the same as on the SEN63C. Check the
-offset again with a reference thermometer: the SEN66 may heat the case differently.
 
 ### Why IKEA's firmware needs a bridge
 
@@ -508,7 +513,7 @@ bridge.
 |---|---|
 | `esphome/alpstuga-star.yaml` | ESPHome config for the XIAO inside the ALPSTUGA |
 | `esphome/alpstuga-star-sen66.yaml` | The same, with a SEN66 fitted instead of the SEN63C (experimental) |
-| `esphome/components/star_injector/` | Bus listener and offset writer (C++ component) |
+| `esphome/components/star_injector/` | The C++ component: bus listener, offset writer, CO₂ and sensor commands, SEN66 bridge |
 | `esphome/secrets.example.yaml` | Template for `secrets.yaml` |
 | `decode_sen6x.py`, `i2c_start.txt` | Capture decoder and the original capture |
 | `images/` | Photos and the logo |
