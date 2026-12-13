@@ -79,6 +79,7 @@ CONF_SEN66_BRIDGE = "sen66_bridge"
 CONF_ALGORITHM_STATE_BACKUP = "algorithm_state_backup"
 CONF_VOC_LEARNING = "voc_learning"
 CONF_FAN_CLEANING_INTERVAL = "fan_cleaning_interval"
+CONF_FAN_CLEANING_HOURS = "fan_cleaning_hours"
 HOST_OFFSET_SLOTS = {f"host_offset_slot_{i}": i for i in range(5)}
 
 star_ns = cg.esphome_ns.namespace("star_injector")
@@ -188,6 +189,14 @@ SENSORS = {
         accuracy_decimals=2,
     ),
     CONF_WRITE_FAILURES: _counter_schema(),
+    # Operating hours since the last fan cleaning, the XIAO's or IKEA's
+    CONF_FAN_CLEANING_HOURS: sensor.sensor_schema(
+        unit_of_measurement="h",
+        icon="mdi:fan-clock",
+        accuracy_decimals=0,
+        state_class=STATE_CLASS_MEASUREMENT,
+        entity_category=ENTITY_CATEGORY_DIAGNOSTIC,
+    ),
     # Correction the sensor reported for the last forced recalibration
     CONF_CO2_FRC_CORRECTION: sensor.sensor_schema(
         unit_of_measurement=UNIT_PARTS_PER_MILLION,
@@ -332,6 +341,7 @@ async def to_code(config):
         CONF_WRITTEN_OFFSET: var.set_written_offset_sensor,
         CONF_WRITE_FAILURES: var.set_write_failures_sensor,
         CONF_CO2_FRC_CORRECTION: var.set_co2_frc_correction_sensor,
+        CONF_FAN_CLEANING_HOURS: var.set_fan_cleaning_hours_sensor,
     }
     for key, setter in setters.items():
         if key in config:

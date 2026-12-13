@@ -60,6 +60,12 @@ COMMANDS = {
     0x0202: "get data ready",
     0x60B2: "set temperature offset (STAR)",
     0x6100: "set temperature acceleration",
+    0x5607: "start fan cleaning",
+    0x60D0: "VOC algorithm tuning",
+    0x60E1: "NOx algorithm tuning",
+    0x6181: "VOC algorithm state",
+    0x6720: "ambient pressure",
+    0x6736: "sensor altitude",
 }
 
 

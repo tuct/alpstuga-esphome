@@ -283,15 +283,14 @@ void StarInjector::setup() {
       this->voc_learning_("learning, no backup yet");
     }
   }
-  // Automatic fan cleaning: operating hours since the last one, kept across reboots
-  if (this->fan_interval_h_ != 0) {
-    this->fan_pref_ = global_preferences->make_preference<uint32_t>(fnv1_hash("star_injector_fan_hours"));
-    if (!this->fan_pref_.load(&this->fan_hours_))
-      this->fan_hours_ = 0;
-    this->fan_hour_ms_ = millis();
-    ESP_LOGD(TAG, "Fan cleaning: %" PRIu32 " of %" PRIu32 " h since the last one", this->fan_hours_,
-             this->fan_interval_h_);
-  }
+  // Fan cleaning: operating hours since the last one, kept across reboots. Counted even with
+  // automatic cleaning off, so the interval can be set at runtime.
+  this->fan_pref_ = global_preferences->make_preference<uint32_t>(fnv1_hash("star_injector_fan_hours"));
+  if (!this->fan_pref_.load(&this->fan_hours_))
+    this->fan_hours_ = 0;
+  this->fan_hour_ms_ = millis();
+  if (this->fan_cleaning_hours_sensor_ != nullptr)
+    this->fan_cleaning_hours_sensor_->publish_state(this->fan_hours_);
   if (this->pressure_source_ != nullptr)
     this->pressure_source_->add_on_state_callback([this](float hpa) { this->set_ambient_pressure_compensation(hpa); });
 
@@ -327,16 +326,7 @@ void StarInjector::loop() {
   if (this->pending_ && this->co2_phase_ == Co2Phase::NONE)
     this->try_write_(now);
 
-  if (this->fan_interval_h_ != 0 && now - this->fan_hour_ms_ >= HOUR_MS) {
-    this->fan_hour_ms_ += HOUR_MS;
-    this->fan_hours_++;
-    this->fan_pref_.save(&this->fan_hours_);
-    if (this->fan_hours_ >= this->fan_interval_h_ && !this->fan_cleaning_pending_) {
-      ESP_LOGI(TAG, "Fan cleaning due (%" PRIu32 " operating hours since the last one)", this->fan_hours_);
-      this->fan_cleaning_pending_ = true;
-    }
-  }
-
+  this->fan_loop_(now);
   this->pressure_loop_(now);
   this->co2_loop_(now);
 }
@@ -460,6 +450,10 @@ void StarInjector::decode_(const uint8_t *data, size_t len, uint64_t nack) {
       this->host_poll_ms_ = millis();
       if (this->co2_phase_ != Co2Phase::NONE && this->co2_phase_ != Co2Phase::WAIT_POLL)
         ESP_LOGW(TAG, "Host polled while the sensor was stopped for the CO2 sequence: it got no values this time");
+    } else if (cmd == CMD_START_FAN_CLEANING) {
+      // Our own frames are not sniffed: this is the host's
+      this->fan_cleaning_pending_ = false;
+      this->fan_cleaned_("IKEA's MCU");
     } else if (cmd == CMD_START_MEASUREMENT) {
       // The CO2 sensor conditions for 24 s from here
       this->measuring_since_ms_ = millis();
@@ -1097,6 +1091,33 @@ void StarInjector::set_ambient_pressure_compensation(float hpa) {
   this->pressure_ = static_cast<uint16_t>(std::lround(hpa));
 }
 
+void StarInjector::fan_loop_(uint32_t now) {
+  // fan_cleaned_() may have set fan_hour_ms_ after this loop's now
+  now = millis();
+  if (now - this->fan_hour_ms_ >= HOUR_MS) {
+    this->fan_hour_ms_ += HOUR_MS;
+    this->fan_hours_++;
+    this->fan_pref_.save(&this->fan_hours_);
+    if (this->fan_cleaning_hours_sensor_ != nullptr)
+      this->fan_cleaning_hours_sensor_->publish_state(this->fan_hours_);
+  }
+  if (this->fan_interval_h_ != 0 && this->fan_hours_ >= this->fan_interval_h_ && !this->fan_cleaning_pending_) {
+    ESP_LOGI(TAG, "Fan cleaning due: %" PRIu32 " operating hours since the last one (interval %" PRIu32 " h)",
+             this->fan_hours_, this->fan_interval_h_);
+    this->fan_cleaning_pending_ = true;
+  }
+}
+
+// A cleaning ran, ours or the host's: count from zero again
+void StarInjector::fan_cleaned_(const char *by) {
+  ESP_LOGI(TAG, "Fan cleaning by %s, %" PRIu32 " operating hours after the last one", by, this->fan_hours_);
+  this->fan_hours_ = 0;
+  this->fan_hour_ms_ = millis();
+  this->fan_pref_.save(&this->fan_hours_);
+  if (this->fan_cleaning_hours_sensor_ != nullptr)
+    this->fan_cleaning_hours_sensor_->publish_state(0);
+}
+
 void StarInjector::start_fan_cleaning() {
   this->fan_cleaning_pending_ = true;
   ESP_LOGI(TAG, "Fan cleaning requested: runs after the next poll, the host misses one poll");
@@ -1515,14 +1536,13 @@ void StarInjector::co2_loop_(uint32_t now) {
       this->fan_cleaning_pending_ = false;
       this->co2_next_(now);
       if (this->co2_res_ == Result::OK) {
-        ESP_LOGI(TAG, "Fan cleaning: fan at full speed for 10 s");
+        this->fan_cleaned_("the XIAO: fan at full speed for 10 s");
         this->co2_wait_ms_ = FAN_CLEANING_MS;
-        if (this->fan_interval_h_ != 0) {
-          this->fan_hours_ = 0;
-          this->fan_pref_.save(&this->fan_hours_);
-        }
       } else {
+        // An automatic one tries again in an hour
         ESP_LOGW(TAG, "Fan cleaning not accepted");
+        if (this->fan_interval_h_ != 0 && this->fan_hours_ >= this->fan_interval_h_)
+          this->fan_hours_ = this->fan_interval_h_ - 1;
       }
       return;
 

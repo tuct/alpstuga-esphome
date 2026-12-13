@@ -18,6 +18,7 @@ esphome:
           id(star).set_offset(id(t_offset).state);
           id(star).set_time_constant((uint32_t) id(t_tau).state);
           id(star).set_co2_automatic_self_calibration(id(co2_asc).state);
+          id(star).set_fan_cleaning_interval_hours((uint32_t) id(fan_interval).state * 24);
 
 esp32:
   board: seeed_xiao_esp32c3
@@ -86,9 +87,10 @@ star_injector:
     # sensor reset) or a pressure sensor, e.g. one from Home Assistant (no stop):
     # altitude_compensation: 200m
     # ambient_pressure_compensation_source: ha_pressure
-  # The SEN6x doesn't clean its fan by itself: the XIAO does it after this many
-  # operating hours. The host misses one poll then. 0s: never
-  fan_cleaning_interval: 168h
+  # The SEN6x doesn't clean its fan by itself: the XIAO does it after the
+  # "Fan cleaning interval" below. A cleaning by IKEA's MCU restarts the count.
+  fan_cleaning_hours:
+    name: Hours since fan cleaning
   # What IKEA's firmware writes into its own slots
   host_offset_slot_0:
     name: IKEA offset slot 0
@@ -169,6 +171,22 @@ number:
     initial_value: 420
     optimistic: true
     restore_value: true
+  # Days of operation between two fan cleanings; 0 = only with the button
+  - platform: template
+    id: fan_interval
+    name: Fan cleaning interval
+    icon: mdi:fan-clock
+    entity_category: config
+    unit_of_measurement: d
+    mode: box
+    min_value: 0
+    max_value: 30
+    step: 1
+    initial_value: 7
+    optimistic: true
+    restore_value: true
+    on_value:
+      - lambda: id(star).set_fan_cleaning_interval_hours((uint32_t) x * 24);
 
 switch:
   # The sensor's automatic self-calibration (ASC). It needs fresh air (~400 ppm)

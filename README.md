@@ -258,6 +258,8 @@ It was tested with ESPHome 2026.11 and ESP-IDF.
 | CO2 calibration correction | How far the last recalibration moved the reading, in ppm |
 | CO2 last result | `FRC ok: …`, `ASC on/off`, or why a CO₂ command failed |
 | Clean fan (button) | Fan at full speed for 10 s; also done automatically, see [Fan cleaning](#fan-cleaning) |
+| **Fan cleaning interval** (config) | Days of operation between two automatic cleanings, 7 by default; 0 turns it off |
+| Hours since fan cleaning | Operating hours since the last cleaning, the XIAO's or IKEA's |
 
 ### Tuning the offset
 
@@ -330,10 +332,16 @@ history; the sensor then starts its self-calibration from scratch.
 The fan pulls dust through the particle sensor, and over time some of it settles. A fan
 cleaning runs the fan at full speed for 10 s to blow it out. The older SEN5x sensors did
 this by themselves once a week; the SEN6x has no automatic cleaning, so the XIAO starts
-one after `fan_cleaning_interval` operating hours, 168 h (one week) by default. It counts
-the hours in flash, so reboots don't reset the count. Set `0s` to clean only with the
-**Clean fan** button. IKEA's MCU misses one poll during the cleaning; with the SEN63C, CO₂
-is unknown for one or two polls afterwards, as after any restart.
+one after **Fan cleaning interval** days of operation, 7 by default (0: only with the
+**Clean fan** button). **Hours since fan cleaning** shows how far along it is; the XIAO
+keeps the count in flash, so reboots don't reset it.
+
+If IKEA's firmware ever cleans the fan itself (`0x5607`), the XIAO sees the command on the
+bus and starts counting from zero again, so the fan isn't cleaned twice. The
+[capture](i2c_start.txt) has no such command, but it covers only 6 minutes.
+
+IKEA's MCU misses one poll during the cleaning; with the SEN63C, CO₂ is unknown for one or
+two polls afterwards, as after any restart.
 
 ### Pressure compensation for CO₂
 
@@ -388,6 +396,12 @@ IKEA's firmware can't read a SEN66 on its own. With the bridge described below, 
 answers for it, so the ALPSTUGA's display and Matter keep working. **Experimental:** in a
 first test, IKEA's reads carried the SEN66's values with valid checksums, and outdoors the
 SEN66 read plausible outdoor values without any calibration.
+
+<img src="./images/sen66-test-setup.jpg" width="480" alt="Test setup: a SEN66 module, label SEN66-SIN-T, plugged into the ALPSTUGA's sensor cable next to the opened front with the XIAO wired to the board and a Saleae logic analyzer clipped on, while the display shows a reading">
+
+*Testing the bridge: the SEN66 on the ALPSTUGA's sensor cable, the XIAO wired to the
+board, a logic analyzer on the bus, and IKEA's display showing the value it got through
+the bridge.*
 
 ### Swapping the sensor
 

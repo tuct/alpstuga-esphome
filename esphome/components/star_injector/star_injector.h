@@ -151,8 +151,10 @@ class StarInjector : public Component {
   void set_ambient_pressure_compensation(float hpa);
   /// Fan at full speed for 10 s. The sensor is idle meanwhile: the host misses one poll.
   void start_fan_cleaning();
-  /// Clean the fan after this many operating hours (counted in flash across reboots). 0: never.
+  /// Clean the fan after this many operating hours since the last cleaning, ours or the host's
+  /// (counted in flash across reboots). 0: never.
   void set_fan_cleaning_interval_hours(uint32_t hours) { this->fan_interval_h_ = hours; }
+  void set_fan_cleaning_hours_sensor(sensor::Sensor *s) { this->fan_cleaning_hours_sensor_ = s; }
 
   uint32_t get_write_count() const { return this->write_count_; }
   uint32_t get_fail_count() const { return this->fail_count_; }
@@ -198,6 +200,8 @@ class StarInjector : public Component {
   void bridge_publish_(const uint16_t *w);
   void pressure_loop_(uint32_t now);
   void voc_learning_(const char *msg);
+  void fan_loop_(uint32_t now);
+  void fan_cleaned_(const char *by);
   void save_voc_state_(bool valid);
   bool voc_tuning_pending_() const { return this->bridge_active_ && this->voc_tuning_ != this->voc_tuning_applied_; }
   bool nox_tuning_pending_() const { return this->bridge_active_ && this->nox_tuning_ != this->nox_tuning_applied_; }
@@ -249,6 +253,7 @@ class StarInjector : public Component {
   text_sensor::TextSensor *co2_last_result_text_sensor_{nullptr};
   text_sensor::TextSensor *voc_learning_text_sensor_{nullptr};
   sensor::Sensor *pressure_source_{nullptr};
+  sensor::Sensor *fan_cleaning_hours_sensor_{nullptr};
 
   // CO2 state (loop only)
   bool frc_pending_{false};
