@@ -277,8 +277,9 @@ it outside, in the shade and out of the rain. In winter, air the room instead:
 **3. Calibrate.** Set **CO2 calibration reference** to the outdoor value, for example
 431 ppm, and press **Calibrate CO2** while the reading is still flat. **CO2 last result**
 shows `FRC ok` with the correction, usually within 15 s. The XIAO refuses to calibrate
-while the ALPSTUGA's temperature reading is 10 °C or lower, the bottom of the recommended
-range (`FRC refused: temperature not above 10 °C`).
+outside the datasheet's recommended range: when the ALPSTUGA reads 10 °C or lower
+(`FRC refused: temperature not above 10 °C`), or humidity below 20 % or above 80 %
+(`FRC refused: humidity not 20 to 80 %`).
 
 If the room air doesn't quite reach outdoor level, the calibration ends up slightly low.
 Prefer a long, strong draught over a short one, and if the plateau is clearly above the

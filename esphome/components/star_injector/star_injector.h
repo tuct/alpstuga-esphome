@@ -112,7 +112,7 @@ class StarInjector : public Component {
   uint8_t read_byte_(bool ack, Result &res);
 
   bool co2_pending_() const;
-  bool frc_temperature_ok_();
+  bool frc_conditions_ok_();
   void co2_loop_(uint32_t now);
   /// Sends a command with optional argument words. Bus busy / arbitration lost: false, retry later.
   /// Anything else ends the attempt; the outcome is in co2_res_.
@@ -194,6 +194,7 @@ class StarInjector : public Component {
   // Decoder state (loop only)
   bool sen66_seen_{false};
   float last_temperature_{NAN};
+  float last_humidity_{NAN};
   bool model_logged_{false};
   uint16_t last_cmd_{0};
   uint32_t host_resets_{0};
