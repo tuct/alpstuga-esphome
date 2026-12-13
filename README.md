@@ -244,6 +244,8 @@ It was tested with ESPHome 2026.11 and ESP-IDF.
 
 ![The device in Home Assistant: sensors with CO₂, humidity, PM, temperature, VOC and NOx index, and the activity log with a fan cleaning and the self-calibration read back](images/home-assistant-device.png)
 
+<img src="./images/ha-config.png" width="320" alt="The Configuration card in Home Assistant: Calibrate CO2, Clean fan, CO2 calibration reference, CO2 factory reset, CO2 self-calibration, Fan cleaning interval, Offset time constant, Read CO2 self-calibration, Reset VOC learning, Restart, Temperature offset, Write offset now">
+
 | Entity | Meaning |
 |---|---|
 | Temperature, Humidity, CO2, PM1.0 / 2.5 / 4.0 / 10 | What the ALPSTUGA measures, after all offsets |
@@ -310,12 +312,14 @@ it outside, in the shade and out of the rain. In winter, air the room instead:
 - don't bring a unit that has been outside in the cold straight into a warm room: let it
   warm up in its box first, so no condensation forms inside.
 
-**3. Calibrate.** Set **CO2 calibration reference** to the outdoor value, for example
-431 ppm, and press **Calibrate CO2** while the reading is still flat. **CO2 last result**
+**3. Calibrate.** Set **CO2 calibration reference** (1) to the outdoor value, for example
+431 ppm, and press **Calibrate CO2** (2) while the reading is still flat. **CO2 last result**
 shows `FRC ok` with the correction, usually within 15 s. The XIAO refuses to calibrate
 outside the datasheet's recommended range: when the ALPSTUGA reads 10 °C or lower
 (`FRC refused: temperature not above 10 °C`), or humidity below 20 % or above 80 %
 (`FRC refused: humidity not 20 to 80 %`).
+
+<img src="./images/ha-config-co2.png" width="320" alt="The Configuration card with CO2 calibration reference marked 1 and Calibrate CO2 marked 2">
 
 If the room air doesn't quite reach outdoor level, the calibration ends up slightly low.
 Prefer a long, strong draught over a short one, and if the plateau is clearly above the
