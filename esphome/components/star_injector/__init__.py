@@ -61,6 +61,9 @@ CONF_LAST_RESULT = "last_result"
 CONF_CO2_FRC_CORRECTION = "co2_frc_correction"
 CONF_CO2_AUTOMATIC_SELF_CALIBRATION = "co2_automatic_self_calibration"
 CONF_CO2_LAST_RESULT = "co2_last_result"
+CONF_VOC_INDEX = "voc_index"
+CONF_NOX_INDEX = "nox_index"
+CONF_MODEL = "model"
 HOST_OFFSET_SLOTS = {f"host_offset_slot_{i}": i for i in range(5)}
 
 star_ns = cg.esphome_ns.namespace("star_injector")
@@ -108,6 +111,17 @@ SENSORS = {
         icon=ICON_MOLECULE_CO2,
         accuracy_decimals=0,
         device_class=DEVICE_CLASS_CARBON_DIOXIDE,
+        state_class=STATE_CLASS_MEASUREMENT,
+    ),
+    # SEN66 only
+    CONF_VOC_INDEX: sensor.sensor_schema(
+        icon="mdi:radiator",
+        accuracy_decimals=0,
+        state_class=STATE_CLASS_MEASUREMENT,
+    ),
+    CONF_NOX_INDEX: sensor.sensor_schema(
+        icon="mdi:radiator",
+        accuracy_decimals=0,
         state_class=STATE_CLASS_MEASUREMENT,
     ),
     **{
@@ -179,6 +193,11 @@ CONFIG_SCHEMA = cv.All(
                 icon="mdi:auto-fix",
                 entity_category=ENTITY_CATEGORY_DIAGNOSTIC,
             ),
+            # The sensor model the host reads: SEN63C or SEN66
+            cv.Optional(CONF_MODEL): text_sensor.text_sensor_schema(
+                icon="mdi:chip",
+                entity_category=ENTITY_CATEGORY_DIAGNOSTIC,
+            ),
             cv.Optional(CONF_CO2_LAST_RESULT): text_sensor.text_sensor_schema(
                 icon="mdi:molecule-co2",
                 entity_category=ENTITY_CATEGORY_DIAGNOSTIC,
@@ -212,6 +231,8 @@ async def to_code(config):
         CONF_HUMIDITY: var.set_humidity_sensor,
         CONF_TEMPERATURE: var.set_temperature_sensor,
         CONF_CO2: var.set_co2_sensor,
+        CONF_VOC_INDEX: var.set_voc_index_sensor,
+        CONF_NOX_INDEX: var.set_nox_index_sensor,
         CONF_HOST_RESETS: var.set_host_resets_sensor,
         CONF_FRAME_ERRORS: var.set_frame_errors_sensor,
         CONF_BUS_TRANSACTIONS: var.set_bus_transactions_sensor,
@@ -225,6 +246,8 @@ async def to_code(config):
             cg.add(setter(await sensor.new_sensor(config[key])))
     if CONF_LAST_RESULT in config:
         cg.add(var.set_last_result_text_sensor(await text_sensor.new_text_sensor(config[CONF_LAST_RESULT])))
+    if CONF_MODEL in config:
+        cg.add(var.set_model_text_sensor(await text_sensor.new_text_sensor(config[CONF_MODEL])))
     if CONF_CO2_LAST_RESULT in config:
         cg.add(
             var.set_co2_last_result_text_sensor(

@@ -13,6 +13,7 @@ namespace esphome::star_injector {
 static const char *const TAG = "star_injector";
 
 static constexpr uint16_t CMD_READ_MEASURED_VALUES_SEN63C = 0x0471;
+static constexpr uint16_t CMD_READ_MEASURED_VALUES_SEN66 = 0x0300;
 static constexpr uint16_t CMD_SET_TEMPERATURE_OFFSET = 0x60B2;
 static constexpr uint16_t CMD_DEVICE_RESET = 0xD304;
 static constexpr uint16_t CMD_START_MEASUREMENT = 0x0021;
@@ -302,8 +303,8 @@ void StarInjector::decode_(const uint8_t *data, size_t len) {
       // The reset cleared our slot: write again once the host is done
       if (this->started_)
         this->request_write();
-    } else if (cmd == CMD_READ_MEASURED_VALUES_SEN63C && this->co2_phase_ != Co2Phase::NONE &&
-               this->co2_phase_ != Co2Phase::WAIT_POLL) {
+    } else if ((cmd == CMD_READ_MEASURED_VALUES_SEN63C || cmd == CMD_READ_MEASURED_VALUES_SEN66) &&
+               this->co2_phase_ != Co2Phase::NONE && this->co2_phase_ != Co2Phase::WAIT_POLL) {
       ESP_LOGW(TAG, "Host polled while the sensor was stopped for the CO2 sequence: it got no values this time");
     } else if (cmd == CMD_SET_TEMPERATURE_OFFSET) {
       uint16_t w[4];
@@ -329,15 +330,25 @@ void StarInjector::decode_(const uint8_t *data, size_t len) {
   // Read: the response to the last command
   const uint16_t cmd = this->last_cmd_;
   this->last_cmd_ = 0;
-  if (cmd != CMD_READ_MEASURED_VALUES_SEN63C)
+  // SEN63C: PM x4, RH, T, CO2 (int16). SEN66: PM x4, RH, T, VOC index, NOx index, CO2 (uint16).
+  const bool sen66 = cmd == CMD_READ_MEASURED_VALUES_SEN66;
+  if (cmd != CMD_READ_MEASURED_VALUES_SEN63C && !sen66)
     return;
   // A poll just finished: the next one is ~10 s away
   this->co2_poll_seen_ = true;
-  uint16_t w[7];
-  if (len != 1 + 7 * 3 || !this->words_(data + 1, 7, w)) {
+  const size_t n_words = sen66 ? 9 : 7;
+  uint16_t w[9];
+  if (len != 1 + n_words * 3 || !this->words_(data + 1, n_words, w)) {
     ESP_LOGW(TAG, "Bad measured values frame (%u bytes)", (unsigned) len);
     this->frame_error_();
     return;
+  }
+  if (sen66 != this->sen66_seen_ || !this->model_logged_) {
+    ESP_LOGI(TAG, "Host reads a %s", sen66 ? "SEN66 (0x0300)" : "SEN63C (0x0471)");
+    this->sen66_seen_ = sen66;
+    this->model_logged_ = true;
+    if (this->model_text_sensor_ != nullptr)
+      this->model_text_sensor_->publish_state(sen66 ? "SEN66" : "SEN63C");
   }
   auto pm = [](uint16_t v) { return v == 0xFFFF ? NAN : v / 10.0f; };
   auto publish = [](sensor::Sensor *s, float v) {
@@ -350,7 +361,14 @@ void StarInjector::decode_(const uint8_t *data, size_t len) {
   publish(this->pm_10_0_sensor_, pm(w[3]));
   publish(this->humidity_sensor_, w[4] == 0x7FFF ? NAN : static_cast<int16_t>(w[4]) / 100.0f);
   publish(this->temperature_sensor_, w[5] == 0x7FFF ? NAN : static_cast<int16_t>(w[5]) / 200.0f);
-  publish(this->co2_sensor_, (w[6] == 0x7FFF || w[6] == 0xFFFF) ? NAN : static_cast<float>(w[6]));
+  if (sen66) {
+    auto index = [](uint16_t v) { return v == 0x7FFF ? NAN : static_cast<int16_t>(v) / 10.0f; };
+    publish(this->voc_index_sensor_, index(w[6]));
+    publish(this->nox_index_sensor_, index(w[7]));
+    publish(this->co2_sensor_, w[8] == 0xFFFF ? NAN : static_cast<float>(w[8]));
+  } else {
+    publish(this->co2_sensor_, w[6] == 0x7FFF ? NAN : static_cast<float>(static_cast<int16_t>(w[6])));
+  }
 }
 
 // ---------------------------------------------------------------- injector
@@ -890,6 +908,8 @@ void StarInjector::dump_config() {
   LOG_SENSOR("  ", "Humidity", this->humidity_sensor_);
   LOG_SENSOR("  ", "Temperature", this->temperature_sensor_);
   LOG_SENSOR("  ", "CO2", this->co2_sensor_);
+  LOG_SENSOR("  ", "VOC index (SEN66)", this->voc_index_sensor_);
+  LOG_SENSOR("  ", "NOx index (SEN66)", this->nox_index_sensor_);
   ESP_LOGCONFIG(TAG, "  CO2 automatic self-calibration: %s",
                 this->asc_desired_ < 0 ? "not managed" : (this->asc_desired_ ? "on" : "off"));
 }

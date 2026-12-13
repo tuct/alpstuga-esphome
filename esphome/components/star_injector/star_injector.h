@@ -26,7 +26,8 @@ struct SniffedTxn {
 };
 
 /// Sits on an I2C bus that another MCU owns (the ALPSTUGA's MG24 and its SEN63C).
-/// - Sniffs the host's traffic: measured values (0x0471), STAR writes (0x60B2), resets (0xD304).
+/// - Sniffs the host's traffic: measured values (SEN63C 0x0471, SEN66 0x0300), STAR writes (0x60B2),
+///   resets (0xD304).
 /// - Writes one STAR slot (0x60B2) after the host's traffic has been quiet for idle_time.
 /// - On request, runs the CO2 commands that need idle mode (forced recalibration, ASC,
 ///   CO2 factory reset) in the gap between two host polls.
@@ -52,6 +53,9 @@ class StarInjector : public Component {
   void set_humidity_sensor(sensor::Sensor *s) { this->humidity_sensor_ = s; }
   void set_temperature_sensor(sensor::Sensor *s) { this->temperature_sensor_ = s; }
   void set_co2_sensor(sensor::Sensor *s) { this->co2_sensor_ = s; }
+  void set_voc_index_sensor(sensor::Sensor *s) { this->voc_index_sensor_ = s; }
+  void set_nox_index_sensor(sensor::Sensor *s) { this->nox_index_sensor_ = s; }
+  void set_model_text_sensor(text_sensor::TextSensor *s) { this->model_text_sensor_ = s; }
   void set_host_offset_sensor(uint8_t slot, sensor::Sensor *s) {
     if (slot < 5)
       this->host_offset_sensors_[slot] = s;
@@ -142,6 +146,9 @@ class StarInjector : public Component {
   sensor::Sensor *humidity_sensor_{nullptr};
   sensor::Sensor *temperature_sensor_{nullptr};
   sensor::Sensor *co2_sensor_{nullptr};
+  sensor::Sensor *voc_index_sensor_{nullptr};
+  sensor::Sensor *nox_index_sensor_{nullptr};
+  text_sensor::TextSensor *model_text_sensor_{nullptr};
   sensor::Sensor *host_offset_sensors_[5]{};
   sensor::Sensor *host_resets_sensor_{nullptr};
   sensor::Sensor *frame_errors_sensor_{nullptr};
@@ -184,6 +191,8 @@ class StarInjector : public Component {
   Result last_result_{Result::NONE};
 
   // Decoder state (loop only)
+  bool sen66_seen_{false};
+  bool model_logged_{false};
   uint16_t last_cmd_{0};
   uint32_t host_resets_{0};
   uint32_t frame_errors_{0};

@@ -270,6 +270,19 @@ in a room that is always occupied. The sensor turns ASC back on whenever it rese
 XIAO turns it off again after every reset. **CO2 factory reset** erases the calibration
 history; the sensor then starts its self-calibration from scratch.
 
+### SEN66 instead of the SEN63C (experimental)
+
+The SEN66 has the same size and connector as the SEN63C and measures CO₂ with a
+photoacoustic NDIR sensor, plus VOC and NOx. The decoder handles both: it reads the
+SEN63C's `0x0471` and the SEN66's `0x0300`, and **Sensor model** shows which one the host
+reads. With a SEN66, **VOC index** and **NOx index** are filled too. The temperature offset
+and the CO₂ commands are the same on both (the CO₂ factory reset needs SEN66 firmware 1.2
+or later).
+
+Not tested yet: IKEA's firmware asks for the SEN63C's `0x0471`, which the SEN66 doesn't
+know. If the ALPSTUGA can't read a SEN66, **Sensor model** stays empty and no values
+arrive. Set `log_traffic: true` to see what IKEA's MCU sends instead.
+
 ### Debugging
 
 - Set `log_traffic: true` in the YAML. Every bus transaction then appears in the log, for
