@@ -139,7 +139,8 @@ the reset, the start, the offset writes and the reads.
 
 ### Opening the case
 
-The cover is held by clips only.
+The cover is held by clips only. This video shows how to open it:
+[Opening the IKEA ALPSTUGA](https://youtu.be/h0l0PaoOuWk).
 
 1. **Start at the bottom edge.** Push an opening pick into the seam between the cover and
    the housing.
@@ -351,6 +352,7 @@ SEN66 read plausible outdoor values without any calibration.
 
 ### Swapping the sensor
 
+Open the case first, as in [Opening the case](#opening-the-case) (there is a video too).
 The SEN63C is held in the housing by a soft adhesive pad.
 
 1. Warm the pad gently, for example with a hair dryer, until it lets go, then lift the
@@ -359,7 +361,7 @@ The SEN63C is held in the housing by a soft adhesive pad.
 2. Move the pad over to the SEN66 and press it into the same place.
 3. Plug the 6-wire cable into the SEN66; it has the same connector.
 
-<img src="./images/sensor-swap.png" width="720" alt="Two halves of the ALPSTUGA case and a sensor taken out of it: on the left a SEN63C lies in one half, label side up; in the middle the removed sensor, its front still covered in the white adhesive; on the right the case half it was glued to, with the air holes and glue residue">
+<img src="./images/sensor-swap.jpg" width="720" alt="Two halves of the ALPSTUGA case and a sensor taken out of it: on the left a SEN63C lies in one half, label side up; in the middle the removed sensor, its front still covered in the white adhesive; on the right the case half it was glued to, with the air holes and glue residue">
 
 *Left: a SEN63C in one half of the case. Middle: a sensor taken out, with the soft
 adhesive still on its front. Right: the case half it was glued to, behind the air holes.*
