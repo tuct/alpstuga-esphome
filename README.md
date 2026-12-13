@@ -270,18 +270,16 @@ in a room that is always occupied. The sensor turns ASC back on whenever it rese
 XIAO turns it off again after every reset. **CO2 factory reset** erases the calibration
 history; the sensor then starts its self-calibration from scratch.
 
-### SEN66 instead of the SEN63C (experimental)
+### SEN66 instead of the SEN63C: doesn't work
 
-The SEN66 has the same size and connector as the SEN63C and measures CO₂ with a
-photoacoustic NDIR sensor, plus VOC and NOx. The decoder handles both: it reads the
-SEN63C's `0x0471` and the SEN66's `0x0300`, and **Sensor model** shows which one the host
-reads. With a SEN66, **VOC index** and **NOx index** are filled too. The temperature offset
-and the CO₂ commands are the same on both (the CO₂ factory reset needs SEN66 firmware 1.2
-or later).
+The SEN66 has the same size and connector as the SEN63C, and measures CO₂ with a
+photoacoustic NDIR sensor, plus VOC and NOx. Swapping one in is tempting, but **IKEA's
+firmware doesn't work with a SEN66** (tested). It reads the sensor with `0x0471`, a
+command only the SEN63C has, while the SEN66 uses `0x0300`.
 
-Not tested yet: IKEA's firmware asks for the SEN63C's `0x0471`, which the SEN66 doesn't
-know. If the ALPSTUGA can't read a SEN66, **Sensor model** stays empty and no values
-arrive. Set `log_traffic: true` to see what IKEA's MCU sends instead.
+The decoder still understands the SEN66's `0x0300` reads, VOC and NOx index included, and
+**Sensor model** shows which sensor the host reads. That only helps if the host polls a
+SEN66 itself, which IKEA's firmware doesn't.
 
 ### Debugging
 
