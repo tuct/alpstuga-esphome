@@ -242,6 +242,8 @@ It was tested with ESPHome 2026.11 and ESP-IDF.
 
 ### Home Assistant entities
 
+![The device in Home Assistant: sensors with CO₂, humidity, PM, temperature, VOC and NOx index, and the activity log with a fan cleaning and the self-calibration read back](images/home-assistant-device.png)
+
 | Entity | Meaning |
 |---|---|
 | Temperature, Humidity, CO2, PM1.0 / 2.5 / 4.0 / 10 | What the ALPSTUGA measures, after all offsets |

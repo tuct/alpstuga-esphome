@@ -286,6 +286,8 @@ class StarInjector : public Component {
   uint32_t fan_interval_h_{0};
   uint32_t fan_hours_{0};  // operating hours since the last cleaning
   uint32_t fan_hour_ms_{0};
+  uint32_t fan_cleaned_ms_{0};
+  bool fan_cleaned_once_{false};
   ESPPreferenceObject fan_pref_;
 
   // SEN66 VOC / NOx algorithm (loop only)
