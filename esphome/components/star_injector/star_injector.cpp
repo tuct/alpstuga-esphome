@@ -56,6 +56,15 @@ static constexpr int64_t SNIFF_STALL_US = 1000;
 static constexpr int64_t SNIFF_MAX_US = 10000;
 // Samples a new line state must hold to count (~0.1 us each, SCL is high ~5 us)
 static constexpr uint32_t SNIFF_FILTER = 4;
+// SEN66 bridge: read the SEN66 this long after the host's poll (polls are ~9.9 s apart),
+// so the values the host gets next are a few seconds old at most
+static constexpr uint32_t BRIDGE_READ_AFTER_POLL_MS = 7000;
+// No host polls (host off or not polling): read this often anyway, for Home Assistant
+static constexpr uint32_t BRIDGE_STANDALONE_INTERVAL_MS = 10000;
+// Older than this, the cached values are not given to the host any more
+static constexpr uint32_t BRIDGE_MAX_AGE_MS = 30000;
+// Read Measured Values SEN66: 9 words with CRC
+static constexpr size_t SEN66_REPLY_LEN = 27;
 
 static uint8_t crc8(uint8_t hi, uint8_t lo) {
   uint8_t crc = 0xFF;
@@ -92,6 +101,11 @@ void IRAM_ATTR StarInjector::capture_isr_() {
     uint32_t spins = 0;
     uint32_t candidate = prev;
     uint32_t stable = SNIFF_FILTER;
+    // SEN66 bridge: answering the host's read of 0x0471 by pulling SDA low for our 0 bits
+    // over the SEN66's all-ones reply (the bus is wired-AND)
+    const bool armed = this->host_read_armed_ && this->reply_ok_;
+    this->host_read_armed_ = false;
+    bool answering = false;
 
     while (true) {
       // Reading the clock costs ~1 us: only every 32 samples. SCL stays high ~5 us,
@@ -132,8 +146,19 @@ void IRAM_ATTR StarInjector::capture_isr_() {
           if (in & sda)
             nack |= 1ULL << len;
           data[len++] = byte;
+          // Our read address, acknowledged: answer from the next clock on
+          if (armed && len == 1 && byte == ((this->address_ << 1) | 1) && !(nack & 1))
+            answering = true;
         }
         bits++;
+      } else if (answering && !(in & scl) && (prev & scl)) {
+        // SCL fell: set up the next bit. Our SDA changes only while SCL is low, never a START/STOP.
+        const uint32_t pos = bits - 9;  // clocks since the address byte's ACK
+        const uint32_t byte_i = pos / 9, bit_i = pos % 9;
+        // 1 bits, the ACK clocks (the host acknowledges) and anything past the reply: released
+        const bool release =
+            bit_i == 8 || byte_i >= SEN63C_REPLY_LEN || ((this->reply_[byte_i] >> (7 - bit_i)) & 1);
+        REG_WRITE(release ? GPIO_OUT_W1TS_REG : GPIO_OUT_W1TC_REG, sda);
       } else if ((in & scl) && (prev & scl)) {
         // SDA changed while SCL stayed high: STOP (rising) or repeated START (falling)
         if (in & sda)
@@ -146,6 +171,13 @@ void IRAM_ATTR StarInjector::capture_isr_() {
       }
       prev = in;
     }
+    if (answering) {
+      REG_WRITE(GPIO_OUT_W1TS_REG, sda);
+      this->answered_ = this->answered_ + 1;
+    }
+    // The host's SEN63C read command: its read follows ~20 ms later
+    if (this->bridge_ && len == 3 && data[0] == (this->address_ << 1) && data[1] == 0x04 && data[2] == 0x71)
+      this->host_read_armed_ = true;
     this->push_txn_isr_(data, len, nack);
     this->txn_count_ = this->txn_count_ + 1;
     this->last_edge_us_ = static_cast<uint32_t>(esp_timer_get_time());
@@ -232,6 +264,8 @@ void StarInjector::loop() {
     this->try_write_(now);
 
   this->co2_loop_(now);
+  if (this->bridge_)
+    this->bridge_loop_(now);
 }
 
 // ---------------------------------------------------------------- decoder (loop)
@@ -335,12 +369,14 @@ void StarInjector::decode_(const uint8_t *data, size_t len, uint64_t nack) {
       // The reset cleared our slot: write again once the host is done
       if (this->started_)
         this->request_write();
+    } else if (cmd == CMD_READ_MEASURED_VALUES_SEN63C || cmd == CMD_READ_MEASURED_VALUES_SEN66) {
+      this->host_polls_++;
+      this->host_poll_ms_ = millis();
+      if (this->co2_phase_ != Co2Phase::NONE && this->co2_phase_ != Co2Phase::WAIT_POLL)
+        ESP_LOGW(TAG, "Host polled while the sensor was stopped for the CO2 sequence: it got no values this time");
     } else if (cmd == CMD_START_MEASUREMENT) {
       // The CO2 sensor conditions for 24 s from here
       this->measuring_since_ms_ = millis();
-    } else if ((cmd == CMD_READ_MEASURED_VALUES_SEN63C || cmd == CMD_READ_MEASURED_VALUES_SEN66) &&
-               this->co2_phase_ != Co2Phase::NONE && this->co2_phase_ != Co2Phase::WAIT_POLL) {
-      ESP_LOGW(TAG, "Host polled while the sensor was stopped for the CO2 sequence: it got no values this time");
     } else if (cmd == CMD_SET_TEMPERATURE_OFFSET) {
       uint16_t w[4];
       if (len != 3 + 4 * 3 || !this->words_(data + 3, 4, w)) {
@@ -374,8 +410,18 @@ void StarInjector::decode_(const uint8_t *data, size_t len, uint64_t nack) {
   const size_t n_words = sen66 ? 9 : 7;
   uint16_t w[9];
   if (len != 1 + n_words * 3 || !this->words_(data + 1, n_words, w)) {
-    ESP_LOGW(TAG, "Bad measured values frame (%u bytes)", (unsigned) len);
+    if (this->bridge_ && !sen66)
+      ESP_LOGW(TAG, "SEN66 bridge: the host got no valid answer (%s)",
+               this->reply_ok_ ? "answer garbled on the bus" : "no SEN66 values yet");
+    else
+      ESP_LOGW(TAG, "Bad measured values frame (%u bytes)", (unsigned) len);
     this->frame_error_();
+    return;
+  }
+  if (this->bridge_ && !sen66) {
+    // Our own answer, read back from the bus: the values come from bridge_loop_
+    ESP_LOGD(TAG, "SEN66 bridge: answered the host's read (CO2 %d ppm, %.2f °C)", static_cast<int16_t>(w[6]),
+             static_cast<int16_t>(w[5]) / 200.0f);
     return;
   }
   if (sen66 != this->sen66_seen_ || !this->model_logged_) {
@@ -618,6 +664,115 @@ Result StarInjector::read_frame_(uint8_t *out, size_t len) {
   REG_WRITE(GPIO_STATUS_W1TC_REG, this->sda_mask_);
   portEXIT_CRITICAL(&this->lock_);
   return res;
+}
+
+// ---------------------------------------------------------------- SEN66 bridge
+
+void StarInjector::bridge_loop_(uint32_t now) {
+  // Too old to hand out
+  if (this->reply_ok_ && now - this->bridge_reply_ms_ > BRIDGE_MAX_AGE_MS) {
+    this->reply_ok_ = false;
+    ESP_LOGW(TAG, "SEN66 bridge: no fresh values, the host gets none until the next read");
+  }
+  // The sensor is idle during a CO2 sequence; it is started again before the next poll
+  if (!this->started_ || this->co2_phase_ != Co2Phase::NONE) {
+    this->bridge_reading_ = false;
+    return;
+  }
+
+  if (this->bridge_reading_) {
+    // Read Measured Values: 20 ms execution time
+    if (now - this->bridge_cmd_ms_ < 20)
+      return;
+    uint8_t buf[SEN66_REPLY_LEN];
+    const Result res = this->read_frame_(buf, sizeof(buf));
+    if (res == Result::BUS_BUSY || res == Result::ARBITRATION_LOST)
+      return;  // the host is talking: next loop
+    this->bridge_reading_ = false;
+    uint16_t w[9];
+    if (res != Result::OK || !this->words_(buf, 9, w)) {
+      this->bridge_failures_++;
+      ESP_LOGW(TAG, "SEN66 bridge: reading the SEN66 failed (%s, %" PRIu32 " so far)",
+               res == Result::OK ? "bad CRC" : (res == Result::NACK ? "not acknowledged" : "bus error"),
+               this->bridge_failures_);
+      return;
+    }
+    if (w[0] == 0xFFFF && w[5] == 0x7FFF) {
+      // Not measuring (yet): every value at its upper limit
+      ESP_LOGD(TAG, "SEN66 bridge: no values yet (sensor not measuring)");
+      return;
+    }
+
+    // The SEN63C reply: the same first 6 words, then CO2 as int16 (unknown 0x7FFF instead of 0xFFFF)
+    uint16_t out[7] = {w[0], w[1], w[2], w[3], w[4], w[5],
+                       static_cast<uint16_t>(w[8] == 0xFFFF ? 0x7FFF : (w[8] > 0x7FFE ? 0x7FFE : w[8]))};
+    uint8_t reply[SEN63C_REPLY_LEN];
+    for (size_t i = 0; i < 7; i++) {
+      reply[i * 3] = out[i] >> 8;
+      reply[i * 3 + 1] = out[i] & 0xFF;
+      reply[i * 3 + 2] = crc8(reply[i * 3], reply[i * 3 + 1]);
+    }
+    portENTER_CRITICAL(&this->lock_);
+    for (size_t i = 0; i < SEN63C_REPLY_LEN; i++)
+      this->reply_[i] = reply[i];
+    this->reply_ok_ = true;
+    portEXIT_CRITICAL(&this->lock_);
+    this->bridge_reply_ms_ = now;
+    if (!this->bridge_seen_ok_) {
+      this->bridge_seen_ok_ = true;
+      ESP_LOGI(TAG, "SEN66 bridge: reading the SEN66, answering the host's SEN63C reads");
+      if (this->model_text_sensor_ != nullptr)
+        this->model_text_sensor_->publish_state("SEN66 (bridged)");
+    }
+    this->bridge_publish_(w);
+    return;
+  }
+
+  // Once per host poll, a few seconds after it; or on our own when the host doesn't poll
+  const bool host_polling = this->host_polls_ != 0 && now - this->host_poll_ms_ < BRIDGE_MAX_AGE_MS;
+  bool due;
+  if (host_polling)
+    due = this->bridge_read_for_poll_ != this->host_polls_ && now - this->host_poll_ms_ >= BRIDGE_READ_AFTER_POLL_MS;
+  else
+    due = now - this->bridge_last_read_ms_ >= BRIDGE_STANDALONE_INTERVAL_MS;
+  if (!due || micros() - this->last_edge_us_ < this->idle_time_ * 1000)
+    return;
+
+  uint8_t frame[3] = {static_cast<uint8_t>(this->address_ << 1), CMD_READ_MEASURED_VALUES_SEN66 >> 8,
+                      CMD_READ_MEASURED_VALUES_SEN66 & 0xFF};
+  const Result res = this->write_frame_(frame, sizeof(frame));
+  if (res == Result::BUS_BUSY || res == Result::ARBITRATION_LOST)
+    return;
+  this->bridge_read_for_poll_ = this->host_polls_;
+  this->bridge_last_read_ms_ = now;
+  if (res != Result::OK) {
+    this->bridge_failures_++;
+    ESP_LOGW(TAG, "SEN66 bridge: the sensor did not accept 0x0300 (%" PRIu32 " failures so far)",
+             this->bridge_failures_);
+    return;
+  }
+  this->bridge_cmd_ms_ = now;
+  this->bridge_reading_ = true;
+}
+
+void StarInjector::bridge_publish_(const uint16_t *w) {
+  auto publish = [](sensor::Sensor *s, float v) {
+    if (s != nullptr)
+      s->publish_state(v);
+  };
+  auto pm = [](uint16_t v) { return v == 0xFFFF ? NAN : v / 10.0f; };
+  auto index = [](uint16_t v) { return v == 0x7FFF ? NAN : static_cast<int16_t>(v) / 10.0f; };
+  publish(this->pm_1_0_sensor_, pm(w[0]));
+  publish(this->pm_2_5_sensor_, pm(w[1]));
+  publish(this->pm_4_0_sensor_, pm(w[2]));
+  publish(this->pm_10_0_sensor_, pm(w[3]));
+  this->last_humidity_ = w[4] == 0x7FFF ? NAN : static_cast<int16_t>(w[4]) / 100.0f;
+  publish(this->humidity_sensor_, this->last_humidity_);
+  this->last_temperature_ = w[5] == 0x7FFF ? NAN : static_cast<int16_t>(w[5]) / 200.0f;
+  publish(this->temperature_sensor_, this->last_temperature_);
+  publish(this->voc_index_sensor_, index(w[6]));
+  publish(this->nox_index_sensor_, index(w[7]));
+  publish(this->co2_sensor_, w[8] == 0xFFFF ? NAN : static_cast<float>(w[8]));
 }
 
 // ---------------------------------------------------------------- CO2 (idle-mode commands)
@@ -980,6 +1135,7 @@ void StarInjector::dump_config() {
   LOG_SENSOR("  ", "CO2", this->co2_sensor_);
   LOG_SENSOR("  ", "VOC index (SEN66)", this->voc_index_sensor_);
   LOG_SENSOR("  ", "NOx index (SEN66)", this->nox_index_sensor_);
+  ESP_LOGCONFIG(TAG, "  SEN66 bridge: %s", YESNO(this->bridge_));
   ESP_LOGCONFIG(TAG, "  CO2 automatic self-calibration: %s",
                 this->asc_desired_ < 0 ? "not managed" : (this->asc_desired_ ? "on" : "off"));
 }

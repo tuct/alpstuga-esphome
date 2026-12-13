@@ -64,7 +64,10 @@ star_injector:
   rewrite_interval: 60min
   idle_time: 300ms
   # Debugging: true logs every sniffed transaction in hex
-  log_traffic: false
+  log_traffic: true
+  # Experimental: a SEN66 fitted in place of the SEN63C. The XIAO reads the SEN66
+  # and answers IKEA's SEN63C reads for it. Then also add voc_index / nox_index.
+  sen66_bridge: false
   # Decoded from the MG24's own reads (~every 10 s): no extra bus traffic.
   # These are the values after all STAR offsets, as the ALPSTUGA reports them.
   pm_1_0:

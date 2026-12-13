@@ -328,9 +328,17 @@ The two read replies also differ:
 
 So the XIAO can't fix this by sending `0x0300` for IKEA: IKEA reads 7 words and would get
 the VOC index where it expects CO₂. On a shared open-drain bus the XIAO also can't rewrite
-IKEA's command or the sensor's reply; it can only pull bits low. A fix would need the XIAO
-to answer IKEA's `0x0471` reads itself, in the SEN63C format, from its own `0x0300` reads
-of the SEN66. That is not built yet.
+IKEA's command or the sensor's reply; it can only pull bits low. A fix needs the XIAO to
+answer IKEA's `0x0471` reads itself, in the SEN63C format, from its own `0x0300` reads of
+the SEN66.
+
+A bus capture with a SEN66 fitted shows how: the SEN66 acknowledges IKEA's read but sends
+only ones (`D7 FF FF … FF`), so it never pulls SDA low. On the wired-AND bus the XIAO can
+then pull SDA low for its own 0 bits, and IKEA reads the XIAO's answer. **Experimental,
+not tested yet:** `sen66_bridge: true` does this. The XIAO reads the SEN66 about 7 s after
+each IKEA poll, keeps the values in SEN63C format (CO₂ as int16), and answers IKEA's next
+read with them. Add `voc_index` and `nox_index` to the YAML to get the SEN66's extra values
+in Home Assistant.
 
 The `star_injector` component still decodes the SEN66's `0x0300` reads, with the optional
 `voc_index`, `nox_index` and `model` entries, for a host that does poll a SEN66. The

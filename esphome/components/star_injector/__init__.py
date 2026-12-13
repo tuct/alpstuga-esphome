@@ -64,6 +64,7 @@ CONF_CO2_LAST_RESULT = "co2_last_result"
 CONF_VOC_INDEX = "voc_index"
 CONF_NOX_INDEX = "nox_index"
 CONF_MODEL = "model"
+CONF_SEN66_BRIDGE = "sen66_bridge"
 HOST_OFFSET_SLOTS = {f"host_offset_slot_{i}": i for i in range(5)}
 
 star_ns = cg.esphome_ns.namespace("star_injector")
@@ -181,6 +182,9 @@ CONFIG_SCHEMA = cv.All(
             ): cv.positive_time_period_milliseconds,
             # Log every sniffed transaction in hex (debug level)
             cv.Optional(CONF_LOG_TRAFFIC, default=False): cv.boolean,
+            # A SEN66 in place of the SEN63C: read it with 0x0300 and answer the
+            # host's SEN63C reads (0x0471) on the bus
+            cv.Optional(CONF_SEN66_BRIDGE, default=False): cv.boolean,
             **{cv.Optional(key): schema for key, schema in SENSORS.items()},
             cv.Optional(CONF_LAST_RESULT): text_sensor.text_sensor_schema(
                 icon="mdi:information-outline",
@@ -222,6 +226,7 @@ async def to_code(config):
     cg.add(var.set_rewrite_interval(config[CONF_REWRITE_INTERVAL].total_milliseconds))
     cg.add(var.set_idle_time(config[CONF_IDLE_TIME].total_milliseconds))
     cg.add(var.set_log_traffic(config[CONF_LOG_TRAFFIC]))
+    cg.add(var.set_sen66_bridge(config[CONF_SEN66_BRIDGE]))
 
     setters = {
         CONF_PM_1_0: var.set_pm_1_0_sensor,

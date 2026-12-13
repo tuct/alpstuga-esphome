@@ -20,6 +20,8 @@ enum class Co2Phase : uint8_t { NONE, WAIT_POLL, STOPPED, FACTORY_RESET, ASC_SET
 // One sniffed transaction: the address byte, then the data bytes
 static constexpr size_t SNIFF_MAX_BYTES = 48;
 static constexpr size_t SNIFF_RING = 8;
+// SEN63C Read Measured Values reply: 7 words with CRC
+static constexpr size_t SEN63C_REPLY_LEN = 21;
 struct SniffedTxn {
   uint8_t len;
   uint8_t data[SNIFF_MAX_BYTES];
@@ -46,6 +48,8 @@ class StarInjector : public Component {
   void set_rewrite_interval(uint32_t ms) { this->rewrite_interval_ = ms; }
   void set_idle_time(uint32_t ms) { this->idle_time_ = ms; }
   void set_log_traffic(bool log) { this->log_traffic_ = log; }
+  /// A SEN66 in place of the SEN63C: read it with 0x0300 and answer the host's SEN63C reads (0x0471)
+  void set_sen66_bridge(bool bridge) { this->bridge_ = bridge; }
 
   void set_pm_1_0_sensor(sensor::Sensor *s) { this->pm_1_0_sensor_ = s; }
   void set_pm_2_5_sensor(sensor::Sensor *s) { this->pm_2_5_sensor_ = s; }
@@ -122,6 +126,9 @@ class StarInjector : public Component {
   bool co2_read_word_();
   void co2_next_(uint32_t now);
   void co2_result_(const char *msg);
+
+  void bridge_loop_(uint32_t now);
+  void bridge_publish_(const uint16_t *w);
   void stop_();
   bool wait_high_(gpio_num_t pin);
 
@@ -140,6 +147,7 @@ class StarInjector : public Component {
   uint32_t rewrite_interval_{3600000};
   uint32_t idle_time_{300};
   bool log_traffic_{false};
+  bool bridge_{false};
 
   sensor::Sensor *pm_1_0_sensor_{nullptr};
   sensor::Sensor *pm_2_5_sensor_{nullptr};
@@ -204,6 +212,24 @@ class StarInjector : public Component {
   uint32_t txns_published_{0};
   uint32_t txns_published_ms_{0};
   uint32_t nacked_reads_{0};
+
+  // SEN66 bridge (loop only, except the reply buffer)
+  uint32_t host_polls_{0};
+  uint32_t host_poll_ms_{0};
+  uint32_t bridge_read_for_poll_{0};
+  uint32_t bridge_cmd_ms_{0};
+  uint32_t bridge_reply_ms_{0};
+  uint32_t bridge_last_read_ms_{0};
+  uint32_t bridge_failures_{0};
+  bool bridge_reading_{false};
+  bool bridge_seen_ok_{false};
+
+  // Read by the interrupt, updated by the loop with the interrupt held off
+  uint8_t reply_[SEN63C_REPLY_LEN]{};
+  volatile bool reply_ok_{false};
+  // Set by the interrupt: the last host write was the SEN63C read command
+  volatile bool host_read_armed_{false};
+  volatile uint32_t answered_{0};
 
   // Sniffer state, written by the START interrupt
   volatile uint32_t last_edge_us_{0};
