@@ -215,6 +215,11 @@ Notes:
 
 ![Where the XIAO goes, and the buttons to keep clear when closing](images/xiao-placement.png)
 
+<img src="./images/xiao-fitted.jpg" width="720" alt="The ALPSTUGA opened with the XIAO fitted: the main board in the left half of the case, the SEN63C in the right half, the XIAO wrapped in tape at the rounded end above the sensor, and its wires looped beside the sensor">
+
+*The XIAO fitted, before closing: main board on the left, SEN63C on the right, the XIAO in
+tape at the rounded end above the sensor.*
+
 ## Software
 
 The config is [esphome/alpstuga-star.yaml](esphome/alpstuga-star.yaml). The custom
