@@ -179,6 +179,7 @@ class StarInjector : public Component {
   bool factory_reset_pending_{false};
   bool asc_pending_{false};
   bool asc_read_pending_{false};
+  bool asc_read_with_next_{false};  // read ASC too when a CO2 sequence runs anyway
   int8_t asc_desired_{-1};  // -1: not managed, 0: off, 1: on
   bool co2_poll_seen_{false};
   Co2Phase co2_phase_{Co2Phase::NONE};

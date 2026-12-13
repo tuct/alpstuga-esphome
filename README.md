@@ -24,6 +24,16 @@
 
 </div>
 
+> [!TIP]
+> **CO₂ reads too high?** Calibrate it with an open window: air the room with a
+> through-draught, let the reading settle for 20 to 30 minutes, then press **Calibrate CO2**
+> with the outdoor value (about 430 ppm). No reference meter needed. My unit read 709 ppm too
+> high before. See [Calibrating CO₂](#calibrating-co₂).
+>
+> **Better: replace the SEN63C with a SEN66.** It costs more and takes more work (open the
+> case, swap the sensor), but its CO₂ is far more accurate, and it adds a VOC and a NOx
+> index. See [Using a SEN66](#using-a-sen66).
+
 ## Why
 
 My ALPSTUGA showed a temperature about 1.7 °C above a reference thermometer, and IKEA
@@ -230,7 +240,7 @@ It was tested with ESPHome 2026.11 and ESP-IDF.
 | Calibrate CO2 (button) | Forced recalibration to the reference, at the next poll |
 | **CO2 self-calibration** (config) | The sensor's automatic self-calibration; on by default |
 | CO2 factory reset (button) | Erases the CO₂ calibration history and settings |
-| CO2 self-calibration in sensor | The setting as read from the sensor: once after boot, after each change, and on **Read CO2 self-calibration** |
+| CO2 self-calibration in sensor | The setting as read from the sensor: with the first CO₂ command after boot, after each change, and on **Read CO2 self-calibration** |
 | CO2 calibration correction | How far the last recalibration moved the reading, in ppm |
 | CO2 last result | `FRC ok: …`, `ASC on/off`, or why a CO₂ command failed |
 
@@ -272,8 +282,8 @@ it outside, in the shade and out of the rain. In winter, air the room instead:
 - open the windows wide on opposite sides for a through-draught, and put the ALPSTUGA
   near an open window, but not in the cold air stream;
 - leave the room: one person nearby is enough to raise the reading;
-- wait until **CO2** stops falling and stays flat for about 5 minutes. That usually takes
-  10 to 15 minutes;
+- let the sensor settle for 20 to 30 minutes: **CO2** should have stopped falling and
+  stayed flat for at least the last 5 minutes;
 - don't bring a unit that has been outside in the cold straight into a warm room: let it
   warm up in its box first, so no condensation forms inside.
 
@@ -288,9 +298,10 @@ If the room air doesn't quite reach outdoor level, the calibration ends up sligh
 Prefer a long, strong draught over a short one, and if the plateau is clearly above the
 outdoor value even with a full draught, wait longer instead of calibrating early.
 
-The recalibration is stored in the sensor and survives power cycles. The XIAO only runs
-it once the sensor has been measuring for 3 minutes since boot or the last reset, as the
-datasheet asks. For best accuracy, run the ALPSTUGA for at least 12 hours first: the
+The recalibration is stored in the sensor and survives power cycles. The XIAO runs it on the
+next poll after the button press, unless the sensor was started less than 3 minutes ago
+(power-up, reset, or another CO₂ command): then it waits until 3 minutes have passed, as
+the datasheet asks. **CO2 last result** shows the time left. For best accuracy, run the ALPSTUGA for at least 12 hours first: the
 datasheet specifies the SEN63C's accuracy after 12 hours of operation.
 
 Leave **CO2 self-calibration** on afterwards, and air the room now and then; ASC then keeps

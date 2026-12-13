@@ -236,9 +236,13 @@ void StarInjector::setup() {
     this->frame_errors_sensor_->publish_state(0);
   this->publish_write_state_();
 
-  // Read the ASC setting once: the sensor may have kept it since before our boot
+  // Read the ASC setting along with the next CO2 sequence: stopping the sensor only for that
+  // would cost 24 s of CO2 conditioning and restart the 3 min FRC wait after every flash
   if (this->co2_asc_binary_sensor_ != nullptr)
-    this->asc_read_pending_ = true;
+    this->asc_read_with_next_ = true;
+  // A boot of the XIAO alone (flash, OTA) leaves the sensor measuring. A power-up of the whole
+  // device sends the host's reset and start, which set this again
+  this->measuring_since_ms_ = millis() - CO2_FRC_MIN_MEASURING_MS;
 
   this->last_edge_us_ = micros();
   this->sda_pin_->attach_interrupt(StarInjector::gpio_intr, this, gpio::INTERRUPT_FALLING_EDGE);
@@ -369,6 +373,7 @@ void StarInjector::decode_(const uint8_t *data, size_t len, uint64_t nack) {
         this->asc_pending_ = true;
       if (this->co2_asc_binary_sensor_ != nullptr)
         this->co2_asc_binary_sensor_->publish_state(true);
+      this->asc_read_with_next_ = false;
       if (this->co2_phase_ != Co2Phase::NONE && this->co2_phase_ != Co2Phase::WAIT_POLL) {
         ESP_LOGW(TAG, "Host reset the sensor during the CO2 sequence: running it again after the next poll");
         this->co2_phase_ = Co2Phase::NONE;
@@ -958,7 +963,7 @@ void StarInjector::co2_next_(uint32_t now) {
     this->co2_phase_ = Co2Phase::FACTORY_RESET;
   } else if (this->asc_pending_) {
     this->co2_phase_ = Co2Phase::ASC_SET;
-  } else if (this->asc_read_pending_) {
+  } else if (this->asc_read_pending_ || this->asc_read_with_next_) {
     this->co2_phase_ = Co2Phase::ASC_GET;
   } else if (this->frc_pending_ && now - this->measuring_since_ms_ >= CO2_FRC_MIN_MEASURING_MS) {
     this->co2_phase_ = Co2Phase::FRC;
@@ -1077,7 +1082,7 @@ void StarInjector::co2_loop_(uint32_t now) {
       // Get: the same command without arguments, then read padding + status
       if (!this->co2_send_(CMD_CO2_AUTOMATIC_SELF_CALIBRATION, nullptr, 0))
         return;
-      this->asc_read_pending_ = false;
+      this->asc_read_pending_ = this->asc_read_with_next_ = false;
       if (this->co2_res_ != Result::OK) {
         ESP_LOGW(TAG, "CO2: reading automatic self-calibration back failed");
         this->co2_next_(now);
