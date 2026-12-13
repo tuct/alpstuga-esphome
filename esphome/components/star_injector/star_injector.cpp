@@ -33,6 +33,9 @@ static constexpr uint32_t CO2_FRC_MIN_MEASURING_MS = 3 * 60 * 1000;
 // and then sending FRC/ASC/factory reset, or starting again within 24 s, sets the sticky CO2-1
 // error (datasheet 4.8.1). So no CO2 sequence until 24 s (plus margin) after any start.
 static constexpr uint32_t CO2_CONDITIONING_MS = 30000;
+// Datasheet recommended operating range starts at 10 °C: below it, CO2 precision is reduced,
+// so a forced recalibration there would calibrate in the error
+static constexpr float CO2_FRC_MIN_TEMPERATURE = 10.0f;
 // Bus busy / arbitration lost: retry each loop (~16 ms) this many times
 static constexpr uint16_t CO2_MAX_TRIES = 60;
 // Stop Measurement failed after this many polls: give up
@@ -367,7 +370,8 @@ void StarInjector::decode_(const uint8_t *data, size_t len) {
   publish(this->pm_4_0_sensor_, pm(w[2]));
   publish(this->pm_10_0_sensor_, pm(w[3]));
   publish(this->humidity_sensor_, w[4] == 0x7FFF ? NAN : static_cast<int16_t>(w[4]) / 100.0f);
-  publish(this->temperature_sensor_, w[5] == 0x7FFF ? NAN : static_cast<int16_t>(w[5]) / 200.0f);
+  this->last_temperature_ = w[5] == 0x7FFF ? NAN : static_cast<int16_t>(w[5]) / 200.0f;
+  publish(this->temperature_sensor_, this->last_temperature_);
   if (sen66) {
     auto index = [](uint16_t v) { return v == 0x7FFF ? NAN : static_cast<int16_t>(v) / 10.0f; };
     publish(this->voc_index_sensor_, index(w[6]));
@@ -592,7 +596,20 @@ Result StarInjector::read_frame_(uint8_t *out, size_t len) {
 
 // ---------------------------------------------------------------- CO2 (idle-mode commands)
 
+// Logs and reports a refusal. Unknown temperature (no poll yet) counts as too cold.
+bool StarInjector::frc_temperature_ok_() {
+  if (!std::isnan(this->last_temperature_) && this->last_temperature_ > CO2_FRC_MIN_TEMPERATURE)
+    return true;
+  ESP_LOGW(TAG, "CO2: forced recalibration refused: temperature %.1f °C, needs above %.0f °C",
+           this->last_temperature_, CO2_FRC_MIN_TEMPERATURE);
+  this->co2_result_("FRC refused: temperature not above 10 °C");
+  return false;
+}
+
 void StarInjector::request_co2_forced_recalibration(uint16_t reference_ppm) {
+  // Refuse right away when the last reading is already too cold; checked again before the stop
+  if (!std::isnan(this->last_temperature_) && !this->frc_temperature_ok_())
+    return;
   this->frc_reference_ = reference_ppm;
   this->frc_pending_ = true;
   ESP_LOGI(TAG, "CO2 forced recalibration to %u ppm requested", reference_ppm);
@@ -713,6 +730,14 @@ void StarInjector::co2_loop_(uint32_t now) {
         return;
       if (micros() - this->last_edge_us_ < this->idle_time_ * 1000)
         return;
+      // The poll that just finished has the current temperature: refuse a cold FRC before stopping
+      if (this->frc_pending_ && !this->frc_temperature_ok_()) {
+        this->frc_pending_ = false;
+        if (!this->co2_pending_()) {
+          this->co2_phase_ = Co2Phase::NONE;
+          return;
+        }
+      }
       if (!this->co2_send_(CMD_STOP_MEASUREMENT, nullptr, 0))
         return;
       if (this->co2_res_ != Result::OK) {
