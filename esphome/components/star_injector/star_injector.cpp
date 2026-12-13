@@ -1113,12 +1113,21 @@ void StarInjector::fan_cleaned_(const char *by) {
   ESP_LOGI(TAG, "Fan cleaning by %s, %" PRIu32 " operating hours after the last one", by, this->fan_hours_);
   this->fan_hours_ = 0;
   this->fan_hour_ms_ = millis();
+  this->fan_cleaned_ms_ = this->fan_hour_ms_;
+  this->fan_cleaned_once_ = true;
   this->fan_pref_.save(&this->fan_hours_);
   if (this->fan_cleaning_hours_sensor_ != nullptr)
     this->fan_cleaning_hours_sensor_->publish_state(0);
 }
 
 void StarInjector::start_fan_cleaning() {
+  // A second press right after one: the fan is clean, and the host would miss another poll
+  if (this->fan_cleaned_once_ && millis() - this->fan_cleaned_ms_ < 60000) {
+    ESP_LOGI(TAG, "Fan cleaning: the last one was less than a minute ago, ignored");
+    return;
+  }
+  if (this->fan_cleaning_pending_)
+    return;
   this->fan_cleaning_pending_ = true;
   ESP_LOGI(TAG, "Fan cleaning requested: runs after the next poll, the host misses one poll");
 }
