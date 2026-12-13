@@ -359,7 +359,10 @@ The SEN63C is held in the housing by a soft adhesive pad.
 2. Move the pad over to the SEN66 and press it into the same place.
 3. Plug the 6-wire cable into the SEN66; it has the same connector.
 
-Photos will follow.
+<img src="./images/sensor-swap.png" width="720" alt="Two halves of the ALPSTUGA case and a sensor taken out of it: on the left a SEN63C lies in one half, label side up; in the middle the removed sensor, its front still covered in the white adhesive; on the right the case half it was glued to, with the air holes and glue residue">
+
+*Left: a SEN63C in one half of the case. Middle: a sensor taken out, with the soft
+adhesive still on its front. Right: the case half it was glued to, behind the air holes.*
 
 ### Software for the SEN66
 
