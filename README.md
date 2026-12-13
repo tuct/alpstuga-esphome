@@ -520,6 +520,16 @@ low for its own 0 bits, and IKEA reads the XIAO's answer. That is the bridge:
 Values older than 30 s are not handed out; IKEA then gets the SEN66's ones, as without the
 bridge.
 
+## The debug header
+
+Next to the MG24 chip, the main board has a row of pads labelled GND, VCC, SWDIO and
+SWCLK, plus a separate RST pad. These are the chip's Serial Wire Debug (SWD) pins, used to
+program and debug it. They have nothing to do with the sensor: probed while the ALPSTUGA
+was running, SWDIO and SWCLK showed no traffic. The sensor's I²C bus is on the cable to the
+sensor, see [Wiring](#wiring).
+
+<img src="./images/mg24-debug-header.jpg" width="480" alt="The ALPSTUGA main board close up: the MG24 chip with a 39 MHz crystal, and to its left a row of round pads labelled GND, VCC, SWDIO and SWCLK, with a RST pad next to the crystal">
+
 ## Files
 
 | Path | Contents |
