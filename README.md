@@ -101,14 +101,16 @@ The XIAO's pins stay high-impedance except during its own frames.
 ### CO₂ commands
 
 The CO₂ commands (forced recalibration, automatic self-calibration and the CO₂ factory
-reset) only work while the sensor is idle, and IKEA's MCU keeps it measuring. So when you
+reset) only work while the sensor is idle, and IKEA's MCU keeps it measuring. The same
+goes for the altitude, the SEN66's VOC and NOx tuning and fan cleaning. So when you
 start one, the XIAO waits for the MCU's next poll and then, in the ~10 s before the
 following one:
 
 1. stops the measurement (`0x0104`) and waits 1.4 s, as the datasheet requires;
 2. sends the commands: CO₂ factory reset (`0x6754`), automatic self-calibration
    (`0x6711`, then reads it back), forced recalibration (`0x6707`, then reads the
-   correction);
+   correction), altitude (`0x6736`), VOC and NOx tuning (`0x60D0`, `0x60E1`), VOC
+   algorithm state (`0x6181`), fan cleaning (`0x5607`);
 3. starts the measurement again (`0x0021`) and rewrites slot 2.
 
 The XIAO never does this within 30 s of a measurement start, its own or IKEA's: the SEN63C
@@ -119,6 +121,9 @@ This takes 2 to 3.5 s, so the MCU's next poll finds the sensor measuring again. 
 is not a reset, so the temperature offsets in all slots should stay; the XIAO rewrites
 slot 2 afterwards anyway. The CO₂ value takes up to about 25 s to come back after a
 restart, so the display may show no CO₂ for one or two polls.
+
+Fan cleaning is the exception to the timing: the fan runs for 10 s and the sensor must
+stay idle that long, so IKEA's MCU misses one poll. The display keeps its last values.
 
 In the [capture](i2c_start.txt), IKEA's firmware never sends any of these commands: only
 the reset, the start, the offset writes and the reads.
@@ -252,6 +257,7 @@ It was tested with ESPHome 2026.11 and ESP-IDF.
 | CO2 self-calibration in sensor | The setting as read from the sensor: with the first CO₂ command after boot, after each change, and on **Read CO2 self-calibration** |
 | CO2 calibration correction | How far the last recalibration moved the reading, in ppm |
 | CO2 last result | `FRC ok: …`, `ASC on/off`, or why a CO₂ command failed |
+| Clean fan (button) | Fan at full speed for 10 s; also done automatically, see [Fan cleaning](#fan-cleaning) |
 
 ### Tuning the offset
 
@@ -319,6 +325,31 @@ in a room that is always occupied. The sensor turns ASC back on whenever it rese
 XIAO turns it off again after every reset. **CO2 factory reset** erases the calibration
 history; the sensor then starts its self-calibration from scratch.
 
+### Fan cleaning
+
+The fan pulls dust through the particle sensor, and over time some of it settles. A fan
+cleaning runs the fan at full speed for 10 s to blow it out. The older SEN5x sensors did
+this by themselves once a week; the SEN6x has no automatic cleaning, so the XIAO starts
+one after `fan_cleaning_interval` operating hours, 168 h (one week) by default. It counts
+the hours in flash, so reboots don't reset the count. Set `0s` to clean only with the
+**Clean fan** button. IKEA's MCU misses one poll during the cleaning; with the SEN63C, CO₂
+is unknown for one or two polls afterwards, as after any restart.
+
+### Pressure compensation for CO₂
+
+The CO₂ reading depends on air pressure, and the sensor assumes sea level (1013 hPa) unless
+told otherwise. At a few hundred metres the reading is a few percent low. Under `co2:` in
+the YAML, set one of these (the names are the same as in ESPHome's `sen6x`):
+
+- `altitude_compensation: 200m`: your altitude. This needs the sensor idle, so the XIAO
+  stops the measurement briefly once after each sensor reset.
+- `ambient_pressure_compensation_source:` the id of a pressure sensor, for example one
+  imported from Home Assistant. This works while the sensor measures, so it costs no stop,
+  and it follows the weather. It overrides the altitude.
+- `ambient_pressure_compensation: 1000`: a fixed pressure in hPa.
+
+The sensor forgets all of these when it resets; the XIAO sets them again.
+
 ### Debugging
 
 - Set `log_traffic: true` in the YAML. Every bus transaction then appears in the log, for
@@ -378,13 +409,37 @@ adhesive still on its front. Right: the case half it was glued to, behind the ai
 
 Flash [esphome/alpstuga-star-sen66.yaml](esphome/alpstuga-star-sen66.yaml) instead of
 `alpstuga-star.yaml`: `esphome run alpstuga-star-sen66.yaml`. It is the same config, plus
-`sen66_bridge: true` and three more entities:
+`sen66_bridge: true` and these entities:
 
 | Entity | Meaning |
 |---|---|
 | VOC index | Volatile organic compounds, 1 to 500; 100 is the average of the last 24 h |
 | NOx index | Nitrogen oxides, 1 to 500; 1 is normal |
+| VOC learning | Whether the VOC learning is backed up, or was restored after a reset |
+| Reset VOC learning (button) | Forgets the backup; see below |
 | Sensor model | `SEN66 (bridged)` once the bridge reads the SEN66 |
+
+### VOC learning and tuning
+
+The VOC index can't be calibrated against a reference like CO₂. It is relative: the sensor
+learns what is normal for the room (with a learning time of 12 h by default) and reports
+100 for that, higher when the air is worse than usual. IKEA's firmware resets the sensor
+at every power-up, and a reset throws that learning away.
+
+So the XIAO reads the learned state (`0x6181`, works while measuring) every 10 minutes and
+saves it to flash every hour and before an update. When the sensor was reset, by IKEA's
+MCU or by a power cycle, the XIAO writes the state back before the next measurement start,
+and the VOC index continues where it left off. Turn this off with
+`algorithm_state_backup: false` under `voc_index:`.
+
+After moving the ALPSTUGA to another room, or after it was unplugged for days, press
+**Reset VOC learning** and then unplug it briefly: the sensor then learns from scratch.
+
+The VOC and NOx algorithms take the same `algorithm_tuning:` options as in ESPHome's
+`sen6x` (index offset, learning times, gating, gain); see the commented example in
+[alpstuga-star-sen66.yaml](esphome/alpstuga-star-sen66.yaml) and Sensirion's VOC and NOx
+index application notes. The sensor forgets them at every reset, so the XIAO sets them
+again, and keeps the learned VOC state across the change.
 
 The temperature offset and the CO₂ commands work the same as on the SEN63C. Check the
 offset again with a reference thermometer: the SEN66 may heat the case differently.

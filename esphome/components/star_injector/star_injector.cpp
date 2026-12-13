@@ -1,10 +1,12 @@
 #include "star_injector.h"
 
+#include "esphome/core/helpers.h"
 #include "esphome/core/log.h"
 
 #include <cmath>
 #include <cstring>
 #include <esp_rom_sys.h>
+#include <esp_system.h>
 #include <esp_timer.h>
 #include <soc/gpio_reg.h>
 #include <soc/soc.h>
@@ -22,6 +24,12 @@ static constexpr uint16_t CMD_STOP_MEASUREMENT = 0x0104;
 static constexpr uint16_t CMD_CO2_FORCED_RECALIBRATION = 0x6707;
 static constexpr uint16_t CMD_CO2_FACTORY_RESET = 0x6754;
 static constexpr uint16_t CMD_CO2_AUTOMATIC_SELF_CALIBRATION = 0x6711;
+static constexpr uint16_t CMD_SENSOR_ALTITUDE = 0x6736;
+static constexpr uint16_t CMD_AMBIENT_PRESSURE = 0x6720;
+static constexpr uint16_t CMD_START_FAN_CLEANING = 0x5607;
+static constexpr uint16_t CMD_VOC_ALGORITHM_TUNING = 0x60D0;
+static constexpr uint16_t CMD_NOX_ALGORITHM_TUNING = 0x60E1;
+static constexpr uint16_t CMD_VOC_ALGORITHM_STATE = 0x6181;
 
 // After Stop Measurement: at least 1400 ms before an idle-mode command (datasheet, FRC sequence)
 static constexpr uint32_t CO2_STOP_WAIT_MS = 1400;
@@ -39,6 +47,20 @@ static constexpr uint32_t CO2_CONDITIONING_MS = 30000;
 static constexpr float CO2_FRC_MIN_TEMPERATURE = 10.0f;
 static constexpr float CO2_FRC_MIN_HUMIDITY = 20.0f;
 static constexpr float CO2_FRC_MAX_HUMIDITY = 80.0f;
+// Altitude, VOC/NOx tuning and state, fan cleaning: 20 ms execution time
+static constexpr uint32_t IDLE_CMD_EXEC_MS = 20;
+// Fan cleaning runs 10 s; wait at least that long before starting again
+static constexpr uint32_t FAN_CLEANING_MS = 10500;
+// SEN66: read the VOC algorithm state this often (works while measuring) ...
+static constexpr uint32_t VOC_STATE_READ_INTERVAL_MS = 10 * 60 * 1000;
+// ... and save it to flash at most this often (and before an OTA or restart)
+static constexpr uint32_t VOC_STATE_SAVE_INTERVAL_MS = 60 * 60 * 1000;
+static constexpr uint32_t VOC_STATE_MAGIC = 0x564F4331;  // "VOC1"
+static constexpr uint32_t HOUR_MS = 60 * 60 * 1000;
+// Ambient pressure write failed: try again after
+static constexpr uint32_t PRESSURE_RETRY_MS = 10000;
+static constexpr float AMBIENT_PRESSURE_MIN_HPA = 700.0f;
+static constexpr float AMBIENT_PRESSURE_MAX_HPA = 1200.0f;
 // Bus busy / arbitration lost: retry each loop (~16 ms) this many times
 static constexpr uint16_t CO2_MAX_TRIES = 60;
 // Stop Measurement failed after this many polls: give up
@@ -240,9 +262,38 @@ void StarInjector::setup() {
   // would cost 24 s of CO2 conditioning and restart the 3 min FRC wait after every flash
   if (this->co2_asc_binary_sensor_ != nullptr)
     this->asc_read_with_next_ = true;
-  // A boot of the XIAO alone (flash, OTA) leaves the sensor measuring. A power-up of the whole
-  // device sends the host's reset and start, which set this again
-  this->measuring_since_ms_ = millis() - CO2_FRC_MIN_MEASURING_MS;
+  // A boot of the XIAO alone (flash, OTA, crash) leaves the sensor measuring. On a power-up the
+  // sensor starts too; the host's reset and start, if we see them, set this again
+  const esp_reset_reason_t reason = esp_reset_reason();
+  const bool power_up = reason == ESP_RST_POWERON || reason == ESP_RST_BROWNOUT;
+  this->measuring_since_ms_ = power_up ? millis() : millis() - CO2_FRC_MIN_MEASURING_MS;
+
+  // SEN66 VOC learning kept in flash: put it back when the sensor started from scratch
+  if (this->bridge_ && this->voc_backup_) {
+    this->voc_pref_ = global_preferences->make_preference<VocStateBackup>(fnv1_hash("star_injector_voc_state"));
+    VocStateBackup b{};
+    if (this->voc_pref_.load(&b) && b.magic == VOC_STATE_MAGIC) {
+      std::memcpy(this->voc_state_, b.state, sizeof(this->voc_state_));
+      this->voc_state_valid_ = true;
+      this->voc_state_saved_once_ = true;
+      this->voc_state_saved_ms_ = millis();
+      this->voc_restore_pending_ = power_up;
+      this->voc_learning_(power_up ? "restoring the backup" : "backed up");
+    } else {
+      this->voc_learning_("learning, no backup yet");
+    }
+  }
+  // Automatic fan cleaning: operating hours since the last one, kept across reboots
+  if (this->fan_interval_h_ != 0) {
+    this->fan_pref_ = global_preferences->make_preference<uint32_t>(fnv1_hash("star_injector_fan_hours"));
+    if (!this->fan_pref_.load(&this->fan_hours_))
+      this->fan_hours_ = 0;
+    this->fan_hour_ms_ = millis();
+    ESP_LOGD(TAG, "Fan cleaning: %" PRIu32 " of %" PRIu32 " h since the last one", this->fan_hours_,
+             this->fan_interval_h_);
+  }
+  if (this->pressure_source_ != nullptr)
+    this->pressure_source_->add_on_state_callback([this](float hpa) { this->set_ambient_pressure_compensation(hpa); });
 
   this->last_edge_us_ = micros();
   this->sda_pin_->attach_interrupt(StarInjector::gpio_intr, this, gpio::INTERRUPT_FALLING_EDGE);
@@ -276,6 +327,17 @@ void StarInjector::loop() {
   if (this->pending_ && this->co2_phase_ == Co2Phase::NONE)
     this->try_write_(now);
 
+  if (this->fan_interval_h_ != 0 && now - this->fan_hour_ms_ >= HOUR_MS) {
+    this->fan_hour_ms_ += HOUR_MS;
+    this->fan_hours_++;
+    this->fan_pref_.save(&this->fan_hours_);
+    if (this->fan_hours_ >= this->fan_interval_h_ && !this->fan_cleaning_pending_) {
+      ESP_LOGI(TAG, "Fan cleaning due (%" PRIu32 " operating hours since the last one)", this->fan_hours_);
+      this->fan_cleaning_pending_ = true;
+    }
+  }
+
+  this->pressure_loop_(now);
   this->co2_loop_(now);
 }
 
@@ -374,6 +436,18 @@ void StarInjector::decode_(const uint8_t *data, size_t len, uint64_t nack) {
       if (this->co2_asc_binary_sensor_ != nullptr)
         this->co2_asc_binary_sensor_->publish_state(true);
       this->asc_read_with_next_ = false;
+      // Everything else volatile is back at the defaults too
+      if (this->altitude_ != ALTITUDE_UNSET)
+        this->altitude_pending_ = true;
+      this->pressure_applied_ = 0;
+      this->voc_tuning_applied_ = VOC_TUNING_DEFAULT;
+      this->nox_tuning_applied_ = NOX_TUNING_DEFAULT;
+      this->voc_set_state_after_ = false;
+      // and the VOC algorithm learns from scratch: put our backup back
+      if (this->voc_backup_ && this->voc_state_valid_) {
+        this->voc_restore_pending_ = true;
+        this->voc_learning_("sensor reset, restoring the backup");
+      }
       if (this->co2_phase_ != Co2Phase::NONE && this->co2_phase_ != Co2Phase::WAIT_POLL) {
         ESP_LOGW(TAG, "Host reset the sensor during the CO2 sequence: running it again after the next poll");
         this->co2_phase_ = Co2Phase::NONE;
@@ -748,6 +822,53 @@ void StarInjector::bridge_loop_(uint32_t now) {
   // the next poll.
   if (this->co2_phase_ != Co2Phase::NONE) {
     this->bridge_reading_ = false;
+    this->bridge_state_reading_ = false;
+    return;
+  }
+
+  // VOC algorithm state: 4 words, the 8 state bytes
+  if (this->bridge_state_reading_) {
+    if (now - this->bridge_state_cmd_ms_ < IDLE_CMD_EXEC_MS)
+      return;
+    uint8_t buf[12];
+    const Result res = this->read_frame_(buf, sizeof(buf));
+    if (res == Result::BUS_BUSY || res == Result::ARBITRATION_LOST)
+      return;
+    this->bridge_state_reading_ = false;
+    uint16_t w[4];
+    // A reset in between: that state is the fresh one, not worth keeping
+    if (res != Result::OK || !this->words_(buf, 4, w) || this->voc_restore_pending_) {
+      ESP_LOGD(TAG, "VOC algorithm state not read, next try in 10 min");
+      return;
+    }
+    for (size_t i = 0; i < 4; i++) {
+      this->voc_state_[i * 2] = w[i] >> 8;
+      this->voc_state_[i * 2 + 1] = w[i] & 0xFF;
+    }
+    this->voc_state_valid_ = true;
+    this->voc_state_dirty_ = true;
+    if (!this->voc_state_saved_once_ || now - this->voc_state_saved_ms_ >= VOC_STATE_SAVE_INTERVAL_MS) {
+      this->save_voc_state_(true);
+      ESP_LOGD(TAG, "VOC algorithm state saved to flash");
+    }
+    this->voc_learning_("backed up");
+    return;
+  }
+  if (this->voc_state_read_due_) {
+    if (micros() - this->last_edge_us_ < this->idle_time_ * 1000)
+      return;
+    uint8_t frame[3] = {static_cast<uint8_t>(this->address_ << 1), CMD_VOC_ALGORITHM_STATE >> 8,
+                        CMD_VOC_ALGORITHM_STATE & 0xFF};
+    const Result res = this->write_frame_(frame, sizeof(frame));
+    if (res == Result::BUS_BUSY || res == Result::ARBITRATION_LOST)
+      return;
+    this->voc_state_read_due_ = false;
+    this->voc_state_read_ms_ = now;
+    this->voc_state_read_once_ = true;
+    if (res == Result::OK) {
+      this->bridge_state_cmd_ms_ = now;
+      this->bridge_state_reading_ = true;
+    }
     return;
   }
 
@@ -796,6 +917,10 @@ void StarInjector::bridge_loop_(uint32_t now) {
         this->model_text_sensor_->publish_state("SEN66 (bridged)");
     }
     this->bridge_publish_(w);
+    // Now and then, also back up the VOC learning; not while a reset left it to be restored
+    if (this->voc_backup_ && !this->voc_restore_pending_ &&
+        (!this->voc_state_read_once_ || now - this->voc_state_read_ms_ >= VOC_STATE_READ_INTERVAL_MS))
+      this->voc_state_read_due_ = true;
     return;
   }
 
@@ -888,6 +1013,120 @@ void StarInjector::request_co2_forced_recalibration(uint16_t reference_ppm) {
   }
 }
 
+static bool tuning_in_range(const GasTuning &t, bool voc) {
+  const int16_t *v = t.v;
+  return v[0] >= 1 && v[0] <= 250 && v[1] >= 1 && v[1] <= 1000 && v[2] >= 1 && v[2] <= 1000 && v[3] >= 0 &&
+         v[3] <= 3000 && (voc ? (v[4] >= 10 && v[4] <= 5000) : v[4] == 50) && v[5] >= 1 && v[5] <= 1000;
+}
+
+void StarInjector::set_voc_algorithm_tuning(int16_t index_offset, int16_t learning_time_offset_hours,
+                                            int16_t learning_time_gain_hours, int16_t gating_max_duration_minutes,
+                                            int16_t std_initial, int16_t gain_factor) {
+  const GasTuning t{{index_offset, learning_time_offset_hours, learning_time_gain_hours, gating_max_duration_minutes,
+                     std_initial, gain_factor}};
+  if (!tuning_in_range(t, true)) {
+    ESP_LOGW(TAG, "VOC tuning out of range, ignored");
+    return;
+  }
+  this->voc_tuning_ = t;
+}
+
+void StarInjector::set_nox_algorithm_tuning(int16_t index_offset, int16_t learning_time_offset_hours,
+                                            int16_t learning_time_gain_hours, int16_t gating_max_duration_minutes,
+                                            int16_t gain_factor) {
+  const GasTuning t{
+      {index_offset, learning_time_offset_hours, learning_time_gain_hours, gating_max_duration_minutes, 50, gain_factor}};
+  if (!tuning_in_range(t, false)) {
+    ESP_LOGW(TAG, "NOx tuning out of range, ignored");
+    return;
+  }
+  this->nox_tuning_ = t;
+}
+
+void StarInjector::reset_voc_learning() {
+  this->voc_state_valid_ = false;
+  this->voc_restore_pending_ = false;
+  this->voc_set_state_after_ = false;
+  this->voc_state_read_once_ = false;
+  this->voc_state_read_due_ = false;
+  if (this->voc_backup_ && this->bridge_)
+    this->save_voc_state_(false);
+  ESP_LOGI(TAG, "VOC backup cleared. To restart the learning, unplug the ALPSTUGA briefly");
+  this->voc_learning_("backup cleared: unplug the ALPSTUGA briefly to restart learning");
+}
+
+void StarInjector::save_voc_state_(bool valid) {
+  VocStateBackup b{};
+  b.magic = valid ? VOC_STATE_MAGIC : 0;
+  std::memcpy(b.state, this->voc_state_, sizeof(b.state));
+  this->voc_pref_.save(&b);
+  this->voc_state_saved_once_ = true;
+  this->voc_state_saved_ms_ = millis();
+  this->voc_state_dirty_ = false;
+}
+
+void StarInjector::voc_learning_(const char *msg) {
+  if (this->voc_learning_text_sensor_ != nullptr)
+    this->voc_learning_text_sensor_->publish_state(msg);
+}
+
+void StarInjector::on_shutdown() {
+  // OTA or restart: keep the latest VOC learning
+  if (this->voc_backup_ && this->bridge_ && this->voc_state_valid_ && this->voc_state_dirty_) {
+    this->save_voc_state_(true);
+    global_preferences->sync();
+  }
+}
+
+void StarInjector::set_altitude_compensation(uint16_t metres) {
+  if (metres > 3000) {
+    ESP_LOGW(TAG, "Altitude %u m out of range (0 to 3000), ignored", metres);
+    return;
+  }
+  if (metres == this->altitude_)
+    return;
+  this->altitude_ = metres;
+  this->altitude_pending_ = true;
+}
+
+void StarInjector::set_ambient_pressure_compensation(float hpa) {
+  if (std::isnan(hpa) || hpa < AMBIENT_PRESSURE_MIN_HPA || hpa > AMBIENT_PRESSURE_MAX_HPA) {
+    ESP_LOGD(TAG, "Ambient pressure %.1f hPa ignored (700 to 1200 hPa)", hpa);
+    return;
+  }
+  this->pressure_ = static_cast<uint16_t>(std::lround(hpa));
+}
+
+void StarInjector::start_fan_cleaning() {
+  this->fan_cleaning_pending_ = true;
+  ESP_LOGI(TAG, "Fan cleaning requested: runs after the next poll, the host misses one poll");
+}
+
+// Set Ambient Pressure works while measuring: write it like our STAR slot, right after a poll
+void StarInjector::pressure_loop_(uint32_t now) {
+  if (this->pressure_ == 0 || this->pressure_ == this->pressure_applied_)
+    return;
+  if (this->co2_phase_ != Co2Phase::NONE || this->pending_ || now - this->pressure_retry_ms_ < PRESSURE_RETRY_MS)
+    return;
+  const bool after_poll = this->host_polls_ != 0 && now - this->host_poll_ms_ < 5000;
+  const bool no_host = this->host_polls_ == 0 || now - this->host_poll_ms_ >= NO_TRAFFIC_TIMEOUT_MS;
+  if (!after_poll && !no_host)
+    return;
+  if (micros() - this->last_edge_us_ < this->idle_time_ * 1000)
+    return;
+  const uint16_t arg = this->pressure_;
+  if (!this->co2_send_(CMD_AMBIENT_PRESSURE, &arg, 1))
+    return;
+  if (this->co2_res_ == Result::OK) {
+    ESP_LOGI(TAG, "CO2: ambient pressure %u hPa set", arg);
+    this->pressure_applied_ = arg;
+    this->pressure_retry_ms_ = 0;
+  } else {
+    ESP_LOGW(TAG, "CO2: setting the ambient pressure failed, trying again in 10 s");
+    this->pressure_retry_ms_ = now;
+  }
+}
+
 void StarInjector::request_co2_factory_reset() {
   this->factory_reset_pending_ = true;
   ESP_LOGI(TAG, "CO2 factory reset requested");
@@ -909,7 +1148,9 @@ bool StarInjector::co2_pending_() const {
   const uint32_t measuring = millis() - this->measuring_since_ms_;
   if (measuring < CO2_CONDITIONING_MS)
     return false;
-  if (this->factory_reset_pending_ || this->asc_pending_ || this->asc_read_pending_)
+  if (this->factory_reset_pending_ || this->asc_pending_ || this->asc_read_pending_ || this->altitude_pending_ ||
+      this->fan_cleaning_pending_ || this->voc_tuning_pending_() || this->nox_tuning_pending_() ||
+      (this->bridge_active_ && this->voc_state_valid_ && this->voc_restore_pending_))
     return true;
   return this->frc_pending_ && measuring >= CO2_FRC_MIN_MEASURING_MS;
 }
@@ -920,12 +1161,12 @@ void StarInjector::co2_result_(const char *msg) {
 }
 
 bool StarInjector::co2_send_(uint16_t cmd, const uint16_t *args, size_t n_args) {
-  uint8_t frame[1 + 2 + 2 * 3];
+  uint8_t frame[1 + 2 + 6 * 3];
   size_t n = 0;
   frame[n++] = this->address_ << 1;
   frame[n++] = cmd >> 8;
   frame[n++] = cmd & 0xFF;
-  for (size_t i = 0; i < n_args && i < 2; i++) {
+  for (size_t i = 0; i < n_args && i < 6; i++) {
     const uint8_t hi = args[i] >> 8, lo = args[i] & 0xFF;
     frame[n++] = hi;
     frame[n++] = lo;
@@ -940,18 +1181,23 @@ bool StarInjector::co2_send_(uint16_t cmd, const uint16_t *args, size_t n_args) 
 }
 
 bool StarInjector::co2_read_word_() {
-  uint8_t buf[3];
-  this->co2_res_ = this->read_frame_(buf, 3);
+  if (!this->co2_read_words_(1))
+    return false;
+  this->co2_word_ = this->co2_words_[0];
+  return true;
+}
+
+bool StarInjector::co2_read_words_(size_t n) {
+  uint8_t buf[4 * 3];
+  if (n > 4)
+    n = 4;
+  this->co2_res_ = this->read_frame_(buf, n * 3);
   if ((this->co2_res_ == Result::BUS_BUSY || this->co2_res_ == Result::ARBITRATION_LOST) &&
       ++this->co2_tries_ < CO2_MAX_TRIES)
     return false;
   this->co2_tries_ = 0;
-  if (this->co2_res_ == Result::OK) {
-    if (crc8(buf[0], buf[1]) != buf[2])
-      this->co2_res_ = Result::BAD_CRC;
-    else
-      this->co2_word_ = (buf[0] << 8) | buf[1];
-  }
+  if (this->co2_res_ == Result::OK && !this->words_(buf, n, this->co2_words_))
+    this->co2_res_ = Result::BAD_CRC;
   return true;
 }
 
@@ -967,6 +1213,20 @@ void StarInjector::co2_next_(uint32_t now) {
     this->co2_phase_ = Co2Phase::ASC_GET;
   } else if (this->frc_pending_ && now - this->measuring_since_ms_ >= CO2_FRC_MIN_MEASURING_MS) {
     this->co2_phase_ = Co2Phase::FRC;
+  } else if (this->altitude_pending_) {
+    this->co2_phase_ = Co2Phase::ALTITUDE_SET;
+  } else if (this->voc_tuning_pending_() && !this->voc_restore_pending_ &&
+             !this->voc_state_got_) {
+    // Keep what it learned: read the state first, put it back after the tuning
+    this->co2_phase_ = Co2Phase::VOC_STATE_GET;
+  } else if (this->voc_tuning_pending_()) {
+    this->co2_phase_ = Co2Phase::VOC_TUNING_SET;
+  } else if (this->nox_tuning_pending_()) {
+    this->co2_phase_ = Co2Phase::NOX_TUNING_SET;
+  } else if (this->voc_state_set_pending_()) {
+    this->co2_phase_ = Co2Phase::VOC_STATE_SET;
+  } else if (this->fan_cleaning_pending_) {
+    this->co2_phase_ = Co2Phase::FAN_CLEANING;
   } else {
     this->co2_phase_ = Co2Phase::STARTING;
   }
@@ -1020,12 +1280,17 @@ void StarInjector::co2_loop_(uint32_t now) {
         if (++this->co2_stop_failures_ >= CO2_MAX_STOP_FAILURES) {
           this->co2_stop_failures_ = 0;
           this->frc_pending_ = this->factory_reset_pending_ = this->asc_pending_ = this->asc_read_pending_ = false;
+          this->altitude_pending_ = this->fan_cleaning_pending_ = this->voc_restore_pending_ = false;
+          this->voc_tuning_applied_ = this->voc_tuning_;
+          this->nox_tuning_applied_ = this->nox_tuning_;
           this->co2_phase_ = Co2Phase::NONE;
           this->co2_result_("failed: Stop Measurement not accepted");
         }
         return;
       }
       this->co2_stop_failures_ = 0;
+      this->voc_state_got_ = false;
+      this->voc_set_state_after_ = false;
       ESP_LOGD(TAG, "CO2: measurement stopped");
       this->co2_stopped_ms_ = now;
       this->co2_phase_ = Co2Phase::STOPPED;
@@ -1150,6 +1415,117 @@ void StarInjector::co2_loop_(uint32_t now) {
       return;
     }
 
+    case Co2Phase::ALTITUDE_SET: {
+      const uint16_t arg = this->altitude_;
+      if (!this->co2_send_(CMD_SENSOR_ALTITUDE, &arg, 1))
+        return;
+      this->altitude_pending_ = false;
+      if (this->co2_res_ == Result::OK)
+        ESP_LOGI(TAG, "CO2: altitude %u m set", arg);
+      else
+        ESP_LOGW(TAG, "CO2: setting the altitude not accepted");
+      this->co2_next_(now);
+      this->co2_wait_ms_ = IDLE_CMD_EXEC_MS;
+      return;
+    }
+
+    case Co2Phase::VOC_STATE_GET:
+      if (!this->co2_send_(CMD_VOC_ALGORITHM_STATE, nullptr, 0))
+        return;
+      this->voc_state_got_ = true;
+      if (this->co2_res_ != Result::OK) {
+        ESP_LOGW(TAG, "VOC: reading the algorithm state failed");
+        this->co2_next_(now);
+        return;
+      }
+      this->co2_phase_ = Co2Phase::VOC_STATE_READ;
+      this->co2_phase_ms_ = now;
+      this->co2_wait_ms_ = IDLE_CMD_EXEC_MS;
+      this->co2_tries_ = 0;
+      return;
+
+    case Co2Phase::VOC_STATE_READ:
+      if (!this->co2_read_words_(4))
+        return;
+      if (this->co2_res_ == Result::OK) {
+        for (size_t i = 0; i < 4; i++) {
+          this->voc_state_[i * 2] = this->co2_words_[i] >> 8;
+          this->voc_state_[i * 2 + 1] = this->co2_words_[i] & 0xFF;
+        }
+        this->voc_state_valid_ = true;
+        this->voc_state_dirty_ = true;
+      } else {
+        ESP_LOGW(TAG, "VOC: reading the algorithm state failed");
+      }
+      this->co2_next_(now);
+      return;
+
+    case Co2Phase::VOC_TUNING_SET:
+    case Co2Phase::NOX_TUNING_SET: {
+      const bool voc = this->co2_phase_ == Co2Phase::VOC_TUNING_SET;
+      const GasTuning &t = voc ? this->voc_tuning_ : this->nox_tuning_;
+      uint16_t args[6];
+      for (size_t i = 0; i < 6; i++)
+        args[i] = static_cast<uint16_t>(t.v[i]);
+      if (!this->co2_send_(voc ? CMD_VOC_ALGORITHM_TUNING : CMD_NOX_ALGORITHM_TUNING, args, 6))
+        return;
+      // Applied or not, don't try again until the next reset or change
+      (voc ? this->voc_tuning_applied_ : this->nox_tuning_applied_) = t;
+      if (this->co2_res_ == Result::OK) {
+        ESP_LOGI(TAG, "%s: tuning set (index offset %d, learning %d/%d h, gating %d min, std initial %d, gain %d)",
+                 voc ? "VOC" : "NOx", t.v[0], t.v[1], t.v[2], t.v[3], t.v[4], t.v[5]);
+        // The new tuning may restart the algorithm: put the learned state back
+        if (voc && this->voc_state_valid_)
+          this->voc_set_state_after_ = true;
+      } else {
+        ESP_LOGW(TAG, "%s: tuning not accepted", voc ? "VOC" : "NOx");
+      }
+      this->co2_next_(now);
+      this->co2_wait_ms_ = IDLE_CMD_EXEC_MS;
+      return;
+    }
+
+    case Co2Phase::VOC_STATE_SET: {
+      uint16_t args[4];
+      for (size_t i = 0; i < 4; i++)
+        args[i] = (this->voc_state_[i * 2] << 8) | this->voc_state_[i * 2 + 1];
+      if (!this->co2_send_(CMD_VOC_ALGORITHM_STATE, args, 4))
+        return;
+      const bool restore = this->voc_restore_pending_;
+      this->voc_restore_pending_ = false;
+      this->voc_set_state_after_ = false;
+      if (this->co2_res_ == Result::OK) {
+        // Applied when the measurement starts again
+        ESP_LOGI(TAG, "VOC: algorithm state %s", restore ? "restored from the backup" : "kept across the tuning");
+        if (restore)
+          this->voc_learning_("restored after a sensor reset");
+      } else {
+        ESP_LOGW(TAG, "VOC: setting the algorithm state not accepted");
+        if (restore)
+          this->voc_learning_("restore failed, learning from scratch");
+      }
+      this->co2_next_(now);
+      this->co2_wait_ms_ = IDLE_CMD_EXEC_MS;
+      return;
+    }
+
+    case Co2Phase::FAN_CLEANING:
+      if (!this->co2_send_(CMD_START_FAN_CLEANING, nullptr, 0))
+        return;
+      this->fan_cleaning_pending_ = false;
+      this->co2_next_(now);
+      if (this->co2_res_ == Result::OK) {
+        ESP_LOGI(TAG, "Fan cleaning: fan at full speed for 10 s");
+        this->co2_wait_ms_ = FAN_CLEANING_MS;
+        if (this->fan_interval_h_ != 0) {
+          this->fan_hours_ = 0;
+          this->fan_pref_.save(&this->fan_hours_);
+        }
+      } else {
+        ESP_LOGW(TAG, "Fan cleaning not accepted");
+      }
+      return;
+
     case Co2Phase::STARTING:
       if (!this->co2_send_(CMD_START_MEASUREMENT, nullptr, 0))
         return;
@@ -1221,6 +1597,26 @@ void StarInjector::dump_config() {
   ESP_LOGCONFIG(TAG, "  SEN66 bridge: %s", this->bridge_ ? "on if the sensor is a SEN66" : "off");
   ESP_LOGCONFIG(TAG, "  CO2 automatic self-calibration: %s",
                 this->asc_desired_ < 0 ? "not managed" : (this->asc_desired_ ? "on" : "off"));
+  if (this->fan_interval_h_ != 0)
+    ESP_LOGCONFIG(TAG, "  Fan cleaning: every %" PRIu32 " operating hours (%" PRIu32 " so far)", this->fan_interval_h_,
+                  this->fan_hours_);
+  else
+    ESP_LOGCONFIG(TAG, "  Fan cleaning: only on request");
+  if (this->altitude_ != ALTITUDE_UNSET)
+    ESP_LOGCONFIG(TAG, "  Altitude compensation: %u m", this->altitude_);
+  if (this->pressure_ != 0)
+    ESP_LOGCONFIG(TAG, "  Ambient pressure compensation: %u hPa", this->pressure_);
+  if (this->pressure_source_ != nullptr)
+    ESP_LOGCONFIG(TAG, "  Ambient pressure from: %s", LOG_STR_ARG(this->pressure_source_->get_log_name()));
+  if (this->bridge_) {
+    const int16_t *v = this->voc_tuning_.v;
+    ESP_LOGCONFIG(TAG, "  VOC tuning: %d, %d h, %d h, %d min, %d, %d%s", v[0], v[1], v[2], v[3], v[4], v[5],
+                  this->voc_tuning_ == VOC_TUNING_DEFAULT ? " (default)" : "");
+    v = this->nox_tuning_.v;
+    ESP_LOGCONFIG(TAG, "  NOx tuning: %d, %d h, %d h, %d min, %d, %d%s", v[0], v[1], v[2], v[3], v[4], v[5],
+                  this->nox_tuning_ == NOX_TUNING_DEFAULT ? " (default)" : "");
+    ESP_LOGCONFIG(TAG, "  VOC state backup: %s", this->voc_backup_ ? (this->voc_state_valid_ ? "on, have one" : "on, none yet") : "off");
+  }
 }
 
 }  // namespace esphome::star_injector
