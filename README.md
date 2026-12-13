@@ -6,7 +6,7 @@
 
 # ALPSTUGA ESPHome
 
-**Fix the IKEA ALPSTUGA's temperature, calibrate its CO₂ reading, and get all its values over Wi-Fi.**
+**Fix the IKEA ALPSTUGA's temperature, calibrate its CO₂ if needed, and get all its values over Wi-Fi.**
 
 <sub>Only one IKEA ALPSTUGA was destroyed in the making of this project (because I am stupid 😉).</sub>
 
@@ -18,7 +18,7 @@
 
 [![Support me on Ko-fi](https://ko-fi.com/img/githubbutton_sm.svg)](https://ko-fi.com/P4P721ETB5)
 
-[Why](#why) · [How it works](#how-it-works) · [Hardware](#hardware) · [Wiring](#wiring) · [Software](#software) · [Tuning the offset](#tuning-the-offset) · [More projects](#more-projects)
+[Why](#why) · [How it works](#how-it-works) · [Hardware](#hardware) · [Wiring](#wiring) · [Software](#software) · [Tuning the offset](#tuning-the-offset) · [Using a SEN66](#using-a-sen66) · [More projects](#more-projects)
 
 <img src="./images/alpstuga-xiao-overview.png" width="720" alt="The ALPSTUGA opened: the main board with a Seeed XIAO ESP32-C3 wired to it, and the Sensirion SEN63C module in the housing">
 
@@ -34,12 +34,15 @@ to the sensor's I²C bus and changes them from Home Assistant:
 
 - **Temperature offset.** You set it in Home Assistant and the sensor applies it, so the
   display, Matter and Home Assistant all show the corrected value.
-- **CO₂ calibration.** You can recalibrate the CO₂ reading against a known level (fresh
-  outdoor air is about 420 ppm), and switch the sensor's automatic self-calibration on or
-  off.
+- **CO₂ calibration, if needed.** If your unit reads high, recalibrate it against fresh
+  outdoor air (about 430 ppm), no reference meter needed. You can also switch the sensor's
+  automatic self-calibration on or off.
 - **Values over Wi-Fi.** PM1.0 to PM10, humidity, temperature and CO₂ reach Home Assistant
   through ESPHome, in addition to Matter over Thread. The XIAO decodes the reads that IKEA's
   MCU already makes, so it adds no traffic on the bus.
+- **Optional: a SEN66 instead of the SEN63C.** It measures CO₂ more accurately and adds a
+  VOC and a NOx index. IKEA's display and Matter keep working: see
+  [Using a SEN66](#using-a-sen66).
 
 **Not possible:**
 
@@ -296,66 +299,6 @@ in a room that is always occupied. The sensor turns ASC back on whenever it rese
 XIAO turns it off again after every reset. **CO2 factory reset** erases the calibration
 history; the sensor then starts its self-calibration from scratch.
 
-### SEN66 instead of the SEN63C: doesn't work
-
-The SEN66 has the same size and connector as the SEN63C, and measures CO₂ with a
-photoacoustic NDIR sensor, plus VOC and NOx. Swapping one in is tempting, but **IKEA's
-firmware doesn't work with a SEN66** (tested).
-
-In the [capture](i2c_start.txt), IKEA's firmware sends only four commands, and only one of
-them is SEN63C-specific:
-
-| Command | What | On a SEN66 |
-|---|---|---|
-| `0xD304` | Device reset, at boot | the same |
-| `0x0021` | Start continuous measurement, at boot | the same |
-| `0x60B2` | Temperature offset, slots 0 and 1 | the same |
-| **`0x0471`** | **Read measured values, every ~10 s** | **doesn't exist**: the SEN66 uses `0x0300` |
-
-It never checks which sensor is fitted (Get Product Name, `0xD014`). So on a SEN66 it
-resets, starts and configures the sensor correctly, and then never gets a value.
-
-The two read replies also differ:
-
-| Word | SEN63C `0x0471` (7 words) | SEN66 `0x0300` (9 words) |
-|---|---|---|
-| 1 to 4 | PM1.0, PM2.5, PM4.0, PM10 (uint16, ÷10) | the same |
-| 5 | Humidity (int16, ÷100) | the same |
-| 6 | Temperature (int16, ÷200) | the same |
-| 7 | **CO₂ (int16, unknown = `0x7FFF`)** | VOC index (int16, ÷10) |
-| 8 | | NOx index (int16, ÷10) |
-| 9 | | **CO₂ (uint16, unknown = `0xFFFF`)** |
-
-So the XIAO can't fix this by sending `0x0300` for IKEA: IKEA reads 7 words and would get
-the VOC index where it expects CO₂. On a shared open-drain bus the XIAO also can't rewrite
-IKEA's command or the sensor's reply; it can only pull bits low. A fix needs the XIAO to
-answer IKEA's `0x0471` reads itself, in the SEN63C format, from its own `0x0300` reads of
-the SEN66.
-
-A bus capture with a SEN66 fitted shows how: the SEN66 acknowledges IKEA's read but sends
-only ones (`D7 FF FF … FF`), so it never pulls SDA low. On the wired-AND bus the XIAO can
-then pull SDA low for its own 0 bits, and IKEA reads the XIAO's answer. **Experimental:**
-flash [esphome/alpstuga-star-sen66.yaml](esphome/alpstuga-star-sen66.yaml) instead of
-`alpstuga-star.yaml`. It is the same config with `sen66_bridge: true` and the SEN66's VOC
-index, NOx index and sensor model added. The XIAO reads the SEN66 about 7 s after each IKEA
-poll, keeps the values in SEN63C format (CO₂ as int16), and answers IKEA's next read with
-them. In a first test, IKEA's reads carried the SEN66's values with valid checksums.
-
-**Swapping the sensor.** The SEN63C is held in the housing by a soft adhesive pad.
-
-1. Warm the pad gently, for example with a hair dryer, until it lets go, then lift the
-   SEN63C out. Keep it warm, not hot: the sensor's absolute maximum storage temperature
-   is 70 °C.
-2. Move the pad over to the SEN66 and press it into the same place.
-3. Plug the 6-wire cable into the SEN66; it has the same connector.
-4. Flash `alpstuga-star-sen66.yaml`.
-
-Photos will follow.
-
-The `star_injector` component still decodes the SEN66's `0x0300` reads, with the optional
-`voc_index`, `nox_index` and `model` entries, for a host that does poll a SEN66. The
-ALPSTUGA YAML leaves them out.
-
 ### Debugging
 
 - Set `log_traffic: true` in the YAML. Every bus transaction then appears in the log, for
@@ -368,6 +311,96 @@ ALPSTUGA YAML leaves them out.
   `python decode_sen6x.py i2c_start.txt`.
   [i2c_start.txt](i2c_start.txt) is a capture from the original firmware: one boot and
   about 6 minutes of normal operation.
+
+## Using a SEN66
+
+The SEN66 fits in place of the ALPSTUGA's SEN63C: same size, same connector. It measures
+CO₂ with a photoacoustic NDIR sensor instead of the SEN63C's thermal-conductivity sensor,
+and adds VOC and NOx:
+
+| | SEN63C (stock) | SEN66 |
+|---|---|---|
+| CO₂ accuracy | ±(100 ppm + 10 %) | ±(50 ppm + 2.5 %) up to 1000 ppm |
+| CO₂ range | 380 to 32,000 ppm | 0 to 40,000 ppm |
+| Accurate after | 12 h of operation and fresh air | a calibration, or 2 days with fresh air |
+| VOC index, NOx index | no | yes |
+| PM, humidity, temperature | yes | yes, the same |
+
+IKEA's firmware can't read a SEN66 on its own. With the bridge described below, the XIAO
+answers for it, so the ALPSTUGA's display and Matter keep working. **Experimental:** in a
+first test, IKEA's reads carried the SEN66's values with valid checksums, and outdoors the
+SEN66 read plausible outdoor values without any calibration.
+
+### Swapping the sensor
+
+The SEN63C is held in the housing by a soft adhesive pad.
+
+1. Warm the pad gently, for example with a hair dryer, until it lets go, then lift the
+   SEN63C out. Keep it warm, not hot: the sensor's absolute maximum storage temperature
+   is 70 °C.
+2. Move the pad over to the SEN66 and press it into the same place.
+3. Plug the 6-wire cable into the SEN66; it has the same connector.
+
+Photos will follow.
+
+### Software for the SEN66
+
+Flash [esphome/alpstuga-star-sen66.yaml](esphome/alpstuga-star-sen66.yaml) instead of
+`alpstuga-star.yaml`: `esphome run alpstuga-star-sen66.yaml`. It is the same config, plus
+`sen66_bridge: true` and three more entities:
+
+| Entity | Meaning |
+|---|---|
+| VOC index | Volatile organic compounds, 1 to 500; 100 is the average of the last 24 h |
+| NOx index | Nitrogen oxides, 1 to 500; 1 is normal |
+| Sensor model | `SEN66 (bridged)` once the bridge reads the SEN66 |
+
+The temperature offset and the CO₂ commands work the same as on the SEN63C. Check the
+offset again with a reference thermometer: the SEN66 may heat the case differently.
+
+### Why IKEA's firmware needs a bridge
+
+In the [capture](i2c_start.txt), IKEA's firmware sends only four commands, and only one of
+them is SEN63C-specific:
+
+| Command | What | On a SEN66 |
+|---|---|---|
+| `0xD304` | Device reset, at boot | the same |
+| `0x0021` | Start continuous measurement, at boot | the same |
+| `0x60B2` | Temperature offset, slots 0 and 1 | the same |
+| **`0x0471`** | **Read measured values, every ~10 s** | **doesn't exist**: the SEN66 uses `0x0300` |
+
+It never checks which sensor is fitted (Get Product Name, `0xD014`). So on a SEN66 it
+resets, starts and configures the sensor correctly, and then gets no values.
+
+The two read replies also differ:
+
+| Word | SEN63C `0x0471` (7 words) | SEN66 `0x0300` (9 words) |
+|---|---|---|
+| 1 to 4 | PM1.0, PM2.5, PM4.0, PM10 (uint16, ÷10) | the same |
+| 5 | Humidity (int16, ÷100) | the same |
+| 6 | Temperature (int16, ÷200) | the same |
+| 7 | **CO₂ (int16, unknown = `0x7FFF`)** | VOC index (int16, ÷10) |
+| 8 | | NOx index (int16, ÷10) |
+| 9 | | **CO₂ (uint16, unknown = `0xFFFF`)** |
+
+So the XIAO can't just send `0x0300` for IKEA: IKEA reads 7 words and would get the VOC
+index where it expects CO₂. On the shared open-drain bus the XIAO also can't rewrite IKEA's
+command; it can only pull bits low.
+
+But the SEN66 acknowledges IKEA's unknown read and then sends only ones
+(`D7 FF FF … FF`), so it never pulls SDA low. On the wired-AND bus the XIAO can pull SDA
+low for its own 0 bits, and IKEA reads the XIAO's answer. That is the bridge:
+
+1. About 7 s after each IKEA poll, the XIAO reads the SEN66 with `0x0300`.
+2. It keeps the values in the SEN63C format: the first 6 words as they are, then CO₂ as
+   int16 (`0xFFFF` becomes `0x7FFF`).
+3. When IKEA sends `0x0471` and reads, the XIAO pulls SDA low for every 0 bit of that
+   answer. It changes SDA only while SCL is low, so it never creates a START or STOP, and
+   releases it for every ACK clock.
+
+Values older than 30 s are not handed out; IKEA then gets the SEN66's ones, as without the
+bridge.
 
 ## Files
 
