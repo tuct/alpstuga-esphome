@@ -1,0 +1,49 @@
+# The same ALPSTUGA, with a SEN66 fitted in place of its SEN63C.
+# Flash this file instead of alpstuga-star.yaml; everything else comes from there.
+#
+# IKEA's firmware only knows the SEN63C's read command (0x0471), which the SEN66
+# doesn't have: it acknowledges the read and sends all ones. With sen66_bridge the
+# XIAO reads the SEN66 (0x0300) itself and, during IKEA's read, pulls SDA low for
+# the 0 bits of a SEN63C-format answer. The display and Matter keep working, and
+# the SEN66's VOC and NOx index go to Home Assistant.
+packages:
+  sen63c: !include alpstuga-star.yaml
+
+star_injector:
+  sen66_bridge: true
+  voc_index:
+    name: VOC index
+    # The VOC index learns what is normal for the room (12 h learning time by
+    # default). IKEA resets the sensor at every power-up, which starts the learning
+    # over: the XIAO keeps the learned state in flash and puts it back.
+    algorithm_state_backup: true
+    # Same options and defaults as ESPHome's sen6x; applied again after each reset
+    # algorithm_tuning:
+    #   index_offset: 100
+    #   learning_time_offset_hours: 12
+    #   learning_time_gain_hours: 12
+    #   gating_max_duration_minutes: 180
+    #   std_initial: 50
+    #   gain_factor: 230
+  nox_index:
+    name: NOx index
+    # algorithm_tuning:
+    #   index_offset: 1
+    #   learning_time_offset_hours: 12
+    #   learning_time_gain_hours: 12
+    #   gating_max_duration_minutes: 720
+    #   gain_factor: 230
+  voc_learning:
+    name: VOC learning
+  model:
+    name: Sensor model
+
+button:
+  # Forget the backed-up VOC learning, e.g. after moving the ALPSTUGA to another
+  # room. Then unplug it briefly: the sensor starts learning from scratch.
+  - platform: template
+    name: Reset VOC learning
+    icon: mdi:school-outline
+    entity_category: config
+    on_press:
+      - lambda: id(star).reset_voc_learning();
