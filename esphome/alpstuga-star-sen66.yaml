@@ -1,0 +1,19 @@
+# The same ALPSTUGA, with a SEN66 fitted in place of its SEN63C.
+# Flash this file instead of alpstuga-star.yaml; everything else comes from there.
+#
+# IKEA's firmware only knows the SEN63C's read command (0x0471), which the SEN66
+# doesn't have: it acknowledges the read and sends all ones. With sen66_bridge the
+# XIAO reads the SEN66 (0x0300) itself and, during IKEA's read, pulls SDA low for
+# the 0 bits of a SEN63C-format answer. The display and Matter keep working, and
+# the SEN66's VOC and NOx index go to Home Assistant.
+packages:
+  sen63c: !include alpstuga-star.yaml
+
+star_injector:
+  sen66_bridge: true
+  voc_index:
+    name: VOC index
+  nox_index:
+    name: NOx index
+  model:
+    name: Sensor model

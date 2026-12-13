@@ -334,11 +334,12 @@ the SEN66.
 
 A bus capture with a SEN66 fitted shows how: the SEN66 acknowledges IKEA's read but sends
 only ones (`D7 FF FF … FF`), so it never pulls SDA low. On the wired-AND bus the XIAO can
-then pull SDA low for its own 0 bits, and IKEA reads the XIAO's answer. **Experimental,
-not tested yet:** `sen66_bridge: true` does this. The XIAO reads the SEN66 about 7 s after
-each IKEA poll, keeps the values in SEN63C format (CO₂ as int16), and answers IKEA's next
-read with them. Add `voc_index` and `nox_index` to the YAML to get the SEN66's extra values
-in Home Assistant.
+then pull SDA low for its own 0 bits, and IKEA reads the XIAO's answer. **Experimental:**
+flash [esphome/alpstuga-star-sen66.yaml](esphome/alpstuga-star-sen66.yaml) instead of
+`alpstuga-star.yaml`. It is the same config with `sen66_bridge: true` and the SEN66's VOC
+index, NOx index and sensor model added. The XIAO reads the SEN66 about 7 s after each IKEA
+poll, keeps the values in SEN63C format (CO₂ as int16), and answers IKEA's next read with
+them. In a first test, IKEA's reads carried the SEN66's values with valid checksums.
 
 The `star_injector` component still decodes the SEN66's `0x0300` reads, with the optional
 `voc_index`, `nox_index` and `model` entries, for a host that does poll a SEN66. The
@@ -362,6 +363,7 @@ ALPSTUGA YAML leaves them out.
 | Path | Contents |
 |---|---|
 | `esphome/alpstuga-star.yaml` | ESPHome config for the XIAO inside the ALPSTUGA |
+| `esphome/alpstuga-star-sen66.yaml` | The same, with a SEN66 fitted instead of the SEN63C (experimental) |
 | `esphome/components/star_injector/` | Bus listener and offset writer (C++ component) |
 | `esphome/secrets.example.yaml` | Template for `secrets.yaml` |
 | `decode_sen6x.py`, `i2c_start.txt` | Capture decoder and the original capture |
