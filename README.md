@@ -341,6 +341,17 @@ index, NOx index and sensor model added. The XIAO reads the SEN66 about 7 s afte
 poll, keeps the values in SEN63C format (CO₂ as int16), and answers IKEA's next read with
 them. In a first test, IKEA's reads carried the SEN66's values with valid checksums.
 
+**Swapping the sensor.** The SEN63C is held in the housing by a soft adhesive pad.
+
+1. Warm the pad gently, for example with a hair dryer, until it lets go, then lift the
+   SEN63C out. Keep it warm, not hot: the sensor's absolute maximum storage temperature
+   is 70 °C.
+2. Move the pad over to the SEN66 and press it into the same place.
+3. Plug the 6-wire cable into the SEN66; it has the same connector.
+4. Flash `alpstuga-star-sen66.yaml`.
+
+Photos will follow.
+
 The `star_injector` component still decodes the SEN66's `0x0300` reads, with the optional
 `voc_index`, `nox_index` and `model` entries, for a host that does poll a SEN66. The
 ALPSTUGA YAML leaves them out.

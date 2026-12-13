@@ -64,7 +64,7 @@ star_injector:
   rewrite_interval: 60min
   idle_time: 300ms
   # Debugging: true logs every sniffed transaction in hex
-  log_traffic: true
+  log_traffic: false
   # Decoded from the MG24's own reads (~every 10 s): no extra bus traffic.
   # These are the values after all STAR offsets, as the ALPSTUGA reports them.
   pm_1_0:
