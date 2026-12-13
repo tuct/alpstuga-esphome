@@ -83,6 +83,7 @@ void IRAM_ATTR StarInjector::capture_isr_() {
   if (prev == scl) {
     uint8_t data[SNIFF_MAX_BYTES];
     uint8_t len = 0;
+    uint64_t nack = 0;
     uint16_t bits = 0;
     uint8_t byte = 0;
     const int64_t start = esp_timer_get_time();
@@ -127,6 +128,9 @@ void IRAM_ATTR StarInjector::capture_isr_() {
         if (bits % 9 < 8) {
           byte = (byte << 1) | ((in & sda) ? 1 : 0);
         } else if (len < SNIFF_MAX_BYTES) {
+          // 9th clock: SDA high means the receiver did not acknowledge
+          if (in & sda)
+            nack |= 1ULL << len;
           data[len++] = byte;
         }
         bits++;
@@ -134,14 +138,15 @@ void IRAM_ATTR StarInjector::capture_isr_() {
         // SDA changed while SCL stayed high: STOP (rising) or repeated START (falling)
         if (in & sda)
           break;
-        this->push_txn_isr_(data, len);
+        this->push_txn_isr_(data, len, nack);
         len = 0;
+        nack = 0;
         bits = 0;
         byte = 0;
       }
       prev = in;
     }
-    this->push_txn_isr_(data, len);
+    this->push_txn_isr_(data, len, nack);
     this->txn_count_ = this->txn_count_ + 1;
     this->last_edge_us_ = static_cast<uint32_t>(esp_timer_get_time());
   }
@@ -149,7 +154,7 @@ void IRAM_ATTR StarInjector::capture_isr_() {
   REG_WRITE(GPIO_STATUS_W1TC_REG, sda);
 }
 
-void IRAM_ATTR StarInjector::push_txn_isr_(const uint8_t *data, uint8_t len) {
+void IRAM_ATTR StarInjector::push_txn_isr_(const uint8_t *data, uint8_t len, uint64_t nack) {
   if (len == 0)
     return;
   const uint8_t next = (this->ring_head_ + 1) % SNIFF_RING;
@@ -159,6 +164,7 @@ void IRAM_ATTR StarInjector::push_txn_isr_(const uint8_t *data, uint8_t len) {
   }
   SniffedTxn &t = this->ring_[this->ring_head_];
   t.len = len;
+  t.nack = nack;
   for (uint8_t i = 0; i < len; i++)
     t.data[i] = data[i];
   this->ring_head_ = next;
@@ -234,13 +240,16 @@ void StarInjector::drain_sniffer_() {
   while (this->ring_tail_ != this->ring_head_) {
     const SniffedTxn &t = this->ring_[this->ring_tail_];
     if (this->log_traffic_) {
-      char hex[SNIFF_MAX_BYTES * 3 + 1];
+      // A '-' after a byte: not acknowledged. Normal on the last byte of a read (the
+      // controller ends the read that way); anywhere else the receiver refused it.
+      char hex[SNIFF_MAX_BYTES * 4 + 1];
       size_t p = 0;
       for (uint8_t i = 0; i < t.len; i++)
-        p += snprintf(hex + p, sizeof(hex) - p, i ? " %02X" : "%02X", t.data[i]);
+        p += snprintf(hex + p, sizeof(hex) - p, i ? " %02X%s" : "%02X%s", t.data[i],
+                      (t.nack >> i) & 1 ? "-" : "");
       ESP_LOGD(TAG, "Bus: %s", hex);
     }
-    this->decode_(t.data, t.len);
+    this->decode_(t.data, t.len, t.nack);
     this->ring_tail_ = (this->ring_tail_ + 1) % SNIFF_RING;
   }
 
@@ -277,9 +286,23 @@ void StarInjector::frame_error_() {
     this->frame_errors_sensor_->publish_state(this->frame_errors_);
 }
 
-void StarInjector::decode_(const uint8_t *data, size_t len) {
+void StarInjector::decode_(const uint8_t *data, size_t len, uint64_t nack) {
   if (len < 1)
     return;
+  if ((data[0] >> 1) == this->address_ && (nack & 1)) {
+    // The sensor did not answer its address: busy, or nothing to send
+    if (data[0] & 1) {
+      this->nacked_reads_++;
+      ESP_LOGW(TAG, "Sensor did not answer the host's read after command 0x%04X (address NACK, %" PRIu32 " so far)",
+               this->last_cmd_, this->nacked_reads_);
+      this->last_cmd_ = 0;
+    } else {
+      ESP_LOGW(TAG, "Sensor did not acknowledge the host's write (address NACK)");
+    }
+    return;
+  }
+  if ((data[0] & 1) == 0 && len >= 3 && (nack & 0b110))
+    ESP_LOGW(TAG, "Sensor did not acknowledge the command bytes %02X %02X", data[1], data[2]);
   if ((data[0] >> 1) != this->address_) {
     // Only the SEN63C is on this bus: another address means a corrupted capture
     ESP_LOGV(TAG, "Unexpected address byte 0x%02X", data[0]);

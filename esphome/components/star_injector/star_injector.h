@@ -23,6 +23,7 @@ static constexpr size_t SNIFF_RING = 8;
 struct SniffedTxn {
   uint8_t len;
   uint8_t data[SNIFF_MAX_BYTES];
+  uint64_t nack;  // bit i: byte i was not acknowledged (SDA high on the 9th clock)
 };
 
 /// Sits on an I2C bus that another MCU owns (the ALPSTUGA's MG24 and its SEN63C).
@@ -97,10 +98,10 @@ class StarInjector : public Component {
  protected:
   static void gpio_intr(StarInjector *arg);
   void capture_isr_();
-  void push_txn_isr_(const uint8_t *data, uint8_t len);
+  void push_txn_isr_(const uint8_t *data, uint8_t len, uint64_t nack);
 
   void drain_sniffer_();
-  void decode_(const uint8_t *data, size_t len);
+  void decode_(const uint8_t *data, size_t len, uint64_t nack);
   bool words_(const uint8_t *data, size_t n_words, uint16_t *out);
   void frame_error_();
 
@@ -202,6 +203,7 @@ class StarInjector : public Component {
   uint32_t dropped_reported_{0};
   uint32_t txns_published_{0};
   uint32_t txns_published_ms_{0};
+  uint32_t nacked_reads_{0};
 
   // Sniffer state, written by the START interrupt
   volatile uint32_t last_edge_us_{0};
