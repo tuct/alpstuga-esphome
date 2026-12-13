@@ -1,8 +1,8 @@
 {
   "repo": "alpstuga-esphome",
   "title": "ALPSTUGA ESPHome",
-  "homeTitle": "IKEA ALPSTUGA: temperature fix and Wi-Fi with ESPHome",
-  "description": "Fix the IKEA ALPSTUGA's temperature reading, and get its PM2.5, CO₂, humidity and temperature in Home Assistant over Wi-Fi: a Seeed XIAO ESP32-C3 with ESPHome inside the case.",
+  "homeTitle": "IKEA ALPSTUGA: temperature fix, CO₂ calibration and Wi-Fi with ESPHome",
+  "description": "Fix the IKEA ALPSTUGA's temperature reading, calibrate its CO₂ or swap in a SEN66, and get PM2.5, CO₂, humidity and temperature in Home Assistant over Wi-Fi: a Seeed XIAO ESP32-C3 with ESPHome inside the case.",
   "logo": "images/logo/alpstuga-esphome.svg",
   "favicon": "images/logo/alpstuga-esphome.svg",
   "ogImage": "images/social-preview.png",
