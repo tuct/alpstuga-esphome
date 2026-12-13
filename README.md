@@ -244,7 +244,10 @@ It was tested with ESPHome 2026.11 and ESP-IDF.
 
 ![The device in Home Assistant: sensors with CO₂, humidity, PM, temperature, VOC and NOx index, and the activity log with a fan cleaning and the self-calibration read back](images/home-assistant-device.png)
 
+<p>
 <img src="./images/ha-config.png" width="320" alt="The Configuration card in Home Assistant: Calibrate CO2, Clean fan, CO2 calibration reference, CO2 factory reset, CO2 self-calibration, Fan cleaning interval, Offset time constant, Read CO2 self-calibration, Reset VOC learning, Restart, Temperature offset, Write offset now">
+<img src="./images/ha-diagnostic.png" width="320" alt="The Diagnostic card in Home Assistant: bus transactions, CO2 calibration correction, CO2 last result, CO2 self-calibration in sensor, hours since fan cleaning, IKEA offset slots 0 and 1, sensor model SEN66 (bridged), sensor resets, sniffer frame errors, STAR last result, writes and failures, VOC learning backed up, WiFi signal">
+</p>
 
 | Entity | Meaning |
 |---|---|
