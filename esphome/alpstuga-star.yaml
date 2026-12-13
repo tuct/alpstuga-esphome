@@ -17,6 +17,7 @@ esphome:
       - lambda: |-
           id(star).set_offset(id(t_offset).state);
           id(star).set_time_constant((uint32_t) id(t_tau).state);
+          id(star).set_co2_automatic_self_calibration(id(co2_asc).state);
 
 esp32:
   board: seeed_xiao_esp32c3
@@ -101,6 +102,13 @@ star_injector:
     icon: mdi:alert-circle-outline
   last_result:
     name: STAR last result
+  # CO2 commands run while the sensor is briefly stopped between two polls
+  co2_automatic_self_calibration:
+    name: CO2 self-calibration in sensor
+  co2_frc_correction:
+    name: CO2 calibration correction
+  co2_last_result:
+    name: CO2 last result
 
 number:
   - platform: template
@@ -139,6 +147,36 @@ number:
           id(star).set_time_constant((uint32_t) x);
           id(star).request_write();
 
+  # Fresh outdoor air is about 420 ppm
+  - platform: template
+    id: co2_reference
+    name: CO2 calibration reference
+    icon: mdi:molecule-co2
+    entity_category: config
+    unit_of_measurement: ppm
+    mode: box
+    min_value: 400
+    max_value: 2000
+    step: 10
+    initial_value: 420
+    optimistic: true
+    restore_value: true
+
+switch:
+  # The sensor's automatic self-calibration (ASC). It needs fresh air (~400 ppm)
+  # at least once a week. Turned off, it is turned off again after every sensor reset.
+  - platform: template
+    id: co2_asc
+    name: CO2 self-calibration
+    icon: mdi:auto-fix
+    entity_category: config
+    optimistic: true
+    restore_mode: RESTORE_DEFAULT_ON
+    turn_on_action:
+      - lambda: id(star).set_co2_automatic_self_calibration(true);
+    turn_off_action:
+      - lambda: id(star).set_co2_automatic_self_calibration(false);
+
 button:
   - platform: template
     name: Write offset now
@@ -146,6 +184,27 @@ button:
     entity_category: config
     on_press:
       - lambda: id(star).request_write();
+  # Run with the ALPSTUGA in air at the reference level, stable, for a few minutes
+  - platform: template
+    name: Calibrate CO2
+    icon: mdi:target
+    entity_category: config
+    on_press:
+      - lambda: id(star).request_co2_forced_recalibration((uint16_t) id(co2_reference).state);
+  # Reads the ASC setting from the sensor (also done once after boot)
+  - platform: template
+    name: Read CO2 self-calibration
+    icon: mdi:refresh
+    entity_category: config
+    on_press:
+      - lambda: id(star).request_co2_automatic_self_calibration_read();
+  # Erases the CO2 calibration history (FRC and ASC) and settings
+  - platform: template
+    name: CO2 factory reset
+    icon: mdi:restore-alert
+    entity_category: config
+    on_press:
+      - lambda: id(star).request_co2_factory_reset();
   - platform: restart
     name: Restart
 

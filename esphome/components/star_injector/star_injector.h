@@ -2,6 +2,7 @@
 
 #include "esphome/core/component.h"
 #include "esphome/core/hal.h"
+#include "esphome/components/binary_sensor/binary_sensor.h"
 #include "esphome/components/sensor/sensor.h"
 #include "esphome/components/text_sensor/text_sensor.h"
 
@@ -10,7 +11,11 @@
 
 namespace esphome::star_injector {
 
-enum class Result : uint8_t { NONE, OK, BUS_BUSY, ARBITRATION_LOST, NACK, SCL_STUCK, SDA_STUCK };
+enum class Result : uint8_t { NONE, OK, BUS_BUSY, ARBITRATION_LOST, NACK, SCL_STUCK, SDA_STUCK, BAD_CRC };
+
+// CO2 commands only run in idle mode: stop the host's measurement right after a poll,
+// run them, start it again, all before the next poll (~10 s later)
+enum class Co2Phase : uint8_t { NONE, WAIT_POLL, STOPPED, FACTORY_RESET, ASC_SET, ASC_GET, ASC_READ, FRC, FRC_READ, STARTING };
 
 // One sniffed transaction: the address byte, then the data bytes
 static constexpr size_t SNIFF_MAX_BYTES = 48;
@@ -23,7 +28,9 @@ struct SniffedTxn {
 /// Sits on an I2C bus that another MCU owns (the ALPSTUGA's MG24 and its SEN63C).
 /// - Sniffs the host's traffic: measured values (0x0471), STAR writes (0x60B2), resets (0xD304).
 /// - Writes one STAR slot (0x60B2) after the host's traffic has been quiet for idle_time.
-/// Pins stay released (high-Z) except during the ~2 ms write.
+/// - On request, runs the CO2 commands that need idle mode (forced recalibration, ASC,
+///   CO2 factory reset) in the gap between two host polls.
+/// Pins stay released (high-Z) except during our own frames.
 class StarInjector : public Component {
  public:
   void set_sda_pin(InternalGPIOPin *pin) { this->sda_pin_ = pin; }
@@ -56,9 +63,23 @@ class StarInjector : public Component {
   void set_written_offset_sensor(sensor::Sensor *s) { this->written_offset_sensor_ = s; }
   void set_write_failures_sensor(sensor::Sensor *s) { this->write_failures_sensor_ = s; }
   void set_last_result_text_sensor(text_sensor::TextSensor *s) { this->last_result_text_sensor_ = s; }
+  void set_co2_frc_correction_sensor(sensor::Sensor *s) { this->co2_frc_correction_sensor_ = s; }
+  void set_co2_asc_binary_sensor(binary_sensor::BinarySensor *s) { this->co2_asc_binary_sensor_ = s; }
+  void set_co2_last_result_text_sensor(text_sensor::TextSensor *s) { this->co2_last_result_text_sensor_ = s; }
 
   /// Queue a write for the next quiet window (after the initial delay).
   void request_write();
+
+  /// Forced CO2 recalibration to this reference [ppm], after the next host poll. Persistent in the sensor.
+  /// Waits until the sensor has measured for 3 min since boot or the last host reset.
+  void request_co2_forced_recalibration(uint16_t reference_ppm);
+  /// CO2 factory reset: erases the FRC and ASC history and the CO2 settings.
+  void request_co2_factory_reset();
+  /// CO2 automatic self-calibration. Volatile in the sensor: re-applied after every host reset
+  /// while disabled. Until this is called the setting is left alone.
+  void set_co2_automatic_self_calibration(bool enabled);
+  /// Read the ASC setting from the sensor at the next poll (also done once after boot).
+  void request_co2_automatic_self_calibration_read() { this->asc_read_pending_ = true; }
 
   uint32_t get_write_count() const { return this->write_count_; }
   uint32_t get_fail_count() const { return this->fail_count_; }
@@ -83,6 +104,18 @@ class StarInjector : public Component {
   void publish_write_state_();
   Result write_frame_(const uint8_t *data, size_t len);
   Result write_byte_(uint8_t value);
+  Result read_frame_(uint8_t *out, size_t len);
+  uint8_t read_byte_(bool ack, Result &res);
+
+  bool co2_pending_() const;
+  void co2_loop_(uint32_t now);
+  /// Sends a command with optional argument words. Bus busy / arbitration lost: false, retry later.
+  /// Anything else ends the attempt; the outcome is in co2_res_.
+  bool co2_send_(uint16_t cmd, const uint16_t *args, size_t n_args);
+  /// Reads one word (2 bytes + CRC) into co2_word_. Same retry rule as co2_send_.
+  bool co2_read_word_();
+  void co2_next_(uint32_t now);
+  void co2_result_(const char *msg);
   void stop_();
   bool wait_high_(gpio_num_t pin);
 
@@ -117,6 +150,27 @@ class StarInjector : public Component {
   sensor::Sensor *written_offset_sensor_{nullptr};
   sensor::Sensor *write_failures_sensor_{nullptr};
   text_sensor::TextSensor *last_result_text_sensor_{nullptr};
+  sensor::Sensor *co2_frc_correction_sensor_{nullptr};
+  binary_sensor::BinarySensor *co2_asc_binary_sensor_{nullptr};
+  text_sensor::TextSensor *co2_last_result_text_sensor_{nullptr};
+
+  // CO2 state (loop only)
+  bool frc_pending_{false};
+  uint16_t frc_reference_{0};
+  bool factory_reset_pending_{false};
+  bool asc_pending_{false};
+  bool asc_read_pending_{false};
+  int8_t asc_desired_{-1};  // -1: not managed, 0: off, 1: on
+  bool co2_poll_seen_{false};
+  Co2Phase co2_phase_{Co2Phase::NONE};
+  uint32_t co2_phase_ms_{0};
+  uint32_t co2_stopped_ms_{0};
+  uint32_t co2_wait_ms_{0};
+  uint16_t co2_tries_{0};
+  uint8_t co2_stop_failures_{0};
+  Result co2_res_{Result::NONE};
+  uint16_t co2_word_{0};
+  uint32_t measuring_since_ms_{0};
 
   // Injector state (loop only)
   bool started_{false};

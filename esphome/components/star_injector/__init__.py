@@ -3,11 +3,13 @@
 The bus is driven by bit-banging open-drain GPIOs, not by the i2c component:
 that one runs a bus recovery at boot and does not wait for a free bus.
 Measured values are decoded from the host's own reads: no extra bus traffic.
+The CO2 commands that need idle mode (forced recalibration, automatic
+self-calibration, CO2 factory reset) run in the gap between two host polls.
 """
 
 from esphome import pins
 import esphome.codegen as cg
-from esphome.components import sensor, text_sensor
+from esphome.components import binary_sensor, sensor, text_sensor
 import esphome.config_validation as cv
 from esphome.const import (
     CONF_ADDRESS,
@@ -37,7 +39,7 @@ from esphome.const import (
     UNIT_PERCENT,
 )
 
-AUTO_LOAD = ["sensor", "text_sensor"]
+AUTO_LOAD = ["binary_sensor", "sensor", "text_sensor"]
 
 CONF_SDA_PIN = "sda_pin"
 CONF_SCL_PIN = "scl_pin"
@@ -56,6 +58,9 @@ CONF_WRITES = "writes"
 CONF_WRITTEN_OFFSET = "written_offset"
 CONF_WRITE_FAILURES = "write_failures"
 CONF_LAST_RESULT = "last_result"
+CONF_CO2_FRC_CORRECTION = "co2_frc_correction"
+CONF_CO2_AUTOMATIC_SELF_CALIBRATION = "co2_automatic_self_calibration"
+CONF_CO2_LAST_RESULT = "co2_last_result"
 HOST_OFFSET_SLOTS = {f"host_offset_slot_{i}": i for i in range(5)}
 
 star_ns = cg.esphome_ns.namespace("star_injector")
@@ -125,6 +130,13 @@ SENSORS = {
         accuracy_decimals=2,
     ),
     CONF_WRITE_FAILURES: _counter_schema(),
+    # Correction the sensor reported for the last forced recalibration
+    CONF_CO2_FRC_CORRECTION: sensor.sensor_schema(
+        unit_of_measurement=UNIT_PARTS_PER_MILLION,
+        icon="mdi:molecule-co2",
+        accuracy_decimals=0,
+        entity_category=ENTITY_CATEGORY_DIAGNOSTIC,
+    ),
 }
 
 CONFIG_SCHEMA = cv.All(
@@ -158,6 +170,17 @@ CONFIG_SCHEMA = cv.All(
             **{cv.Optional(key): schema for key, schema in SENSORS.items()},
             cv.Optional(CONF_LAST_RESULT): text_sensor.text_sensor_schema(
                 icon="mdi:information-outline",
+                entity_category=ENTITY_CATEGORY_DIAGNOSTIC,
+            ),
+            # ASC as read back from the sensor after each change
+            cv.Optional(
+                CONF_CO2_AUTOMATIC_SELF_CALIBRATION
+            ): binary_sensor.binary_sensor_schema(
+                icon="mdi:auto-fix",
+                entity_category=ENTITY_CATEGORY_DIAGNOSTIC,
+            ),
+            cv.Optional(CONF_CO2_LAST_RESULT): text_sensor.text_sensor_schema(
+                icon="mdi:molecule-co2",
                 entity_category=ENTITY_CATEGORY_DIAGNOSTIC,
             ),
         }
@@ -195,12 +218,27 @@ async def to_code(config):
         CONF_WRITES: var.set_writes_sensor,
         CONF_WRITTEN_OFFSET: var.set_written_offset_sensor,
         CONF_WRITE_FAILURES: var.set_write_failures_sensor,
+        CONF_CO2_FRC_CORRECTION: var.set_co2_frc_correction_sensor,
     }
     for key, setter in setters.items():
         if key in config:
             cg.add(setter(await sensor.new_sensor(config[key])))
     if CONF_LAST_RESULT in config:
         cg.add(var.set_last_result_text_sensor(await text_sensor.new_text_sensor(config[CONF_LAST_RESULT])))
+    if CONF_CO2_LAST_RESULT in config:
+        cg.add(
+            var.set_co2_last_result_text_sensor(
+                await text_sensor.new_text_sensor(config[CONF_CO2_LAST_RESULT])
+            )
+        )
+    if CONF_CO2_AUTOMATIC_SELF_CALIBRATION in config:
+        cg.add(
+            var.set_co2_asc_binary_sensor(
+                await binary_sensor.new_binary_sensor(
+                    config[CONF_CO2_AUTOMATIC_SELF_CALIBRATION]
+                )
+            )
+        )
     for key, slot in HOST_OFFSET_SLOTS.items():
         if key in config:
             cg.add(var.set_host_offset_sensor(slot, await sensor.new_sensor(config[key])))

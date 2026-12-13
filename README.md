@@ -6,8 +6,7 @@
 
 # ALPSTUGA ESPHome
 
-**Fix the IKEA ALPSTUGA's temperature, and get all its values over Wi-Fi.**<br>
-A Seeed XIAO ESP32-C3 inside the case, on ESPHome. IKEA's firmware keeps running.
+**Fix the IKEA ALPSTUGA's temperature, calibrate its CO₂ reading, and get all its values over Wi-Fi.**
 
 <sub>Only one IKEA ALPSTUGA was destroyed in the making of this project (because I am stupid 😉).</sub>
 
@@ -27,19 +26,20 @@ A Seeed XIAO ESP32-C3 inside the case, on ESPHome. IKEA's firmware keeps running
 
 ## Why
 
-The IKEA ALPSTUGA air quality sensor reads about 1.7 °C too high, and the device itself
-has no setting to correct it. Its Sensirion SEN63C sensor can take a temperature offset,
-though. This project adds a [Seeed XIAO ESP32-C3](https://www.seeedstudio.com/Seeed-XIAO-ESP32C3-p-5431.html?sensecap_affiliate=3gGMlPv&referring_service=link) on the
-sensor's bus that writes one:
+My ALPSTUGA showed a temperature about 1.7 °C above a reference thermometer, and IKEA
+offers no way to correct it. Some owners also see CO₂ readings a few hundred ppm too
+high. The Sensirion SEN63C sensor inside has settings for both, so this project connects a
+[Seeed XIAO ESP32-C3](https://www.seeedstudio.com/Seeed-XIAO-ESP32C3-p-5431.html?sensecap_affiliate=3gGMlPv&referring_service=link)
+to the sensor's I²C bus and changes them from Home Assistant:
 
-- **Temperature fix.** You set the offset in Home Assistant. The sensor applies it itself,
-  so the corrected temperature shows everywhere: in Home Assistant, on the ALPSTUGA's own
-  display and in IKEA's Matter over Thread values.
-- **Wi-Fi.** All values (PM1.0 to PM10, humidity, temperature, CO₂) in Home Assistant
-  through ESPHome, alongside Matter over Thread. The XIAO reads them from the requests
-  IKEA's MCU already makes, so this adds no traffic on the bus.
-- **Everything else stays untouched.** IKEA's firmware, the display, the buttons and
-  Matter over Thread keep working exactly as before.
+- **Temperature offset.** You set it in Home Assistant and the sensor applies it, so the
+  display, Matter and Home Assistant all show the corrected value.
+- **CO₂ calibration.** You can recalibrate the CO₂ reading against a known level (fresh
+  outdoor air is about 420 ppm), and switch the sensor's automatic self-calibration on or
+  off.
+- **Values over Wi-Fi.** PM1.0 to PM10, humidity, temperature and CO₂ reach Home Assistant
+  through ESPHome, in addition to Matter over Thread. The XIAO decodes the reads that IKEA's
+  MCU already makes, so it adds no traffic on the bus.
 
 **Not possible:**
 
@@ -83,7 +83,28 @@ connected all the time and does the following:
 3. **It rewrites slot 2** after every sensor reset, 30 s after boot, and every 60 min as
    a safety net.
 
-The XIAO's pins stay high-impedance except during its ~2 ms write.
+The XIAO's pins stay high-impedance except during its own frames.
+
+### CO₂ commands
+
+The CO₂ commands (forced recalibration, automatic self-calibration and the CO₂ factory
+reset) only work while the sensor is idle, and IKEA's MCU keeps it measuring. So when you
+start one, the XIAO waits for the MCU's next poll and then, in the ~10 s before the
+following one:
+
+1. stops the measurement (`0x0104`) and waits 1.4 s, as the datasheet requires;
+2. sends the commands: CO₂ factory reset (`0x6754`), automatic self-calibration
+   (`0x6711`, then reads it back), forced recalibration (`0x6707`, then reads the
+   correction);
+3. starts the measurement again (`0x0021`) and rewrites slot 2.
+
+This takes 2 to 3.5 s, so the MCU's next poll finds the sensor measuring again. Stopping
+is not a reset, so the temperature offsets in all slots should stay; the XIAO rewrites
+slot 2 afterwards anyway. The CO₂ value takes up to about 25 s to come back after a
+restart, so the display may show no CO₂ for one or two polls.
+
+In the [capture](i2c_start.txt), IKEA's firmware never sends any of these commands: only
+the reset, the start, the offset writes and the reads.
 
 ## Hardware
 
@@ -198,6 +219,13 @@ It was tested with ESPHome 2026.11 and ESP-IDF.
 | IKEA offset slot 0 / 1 | IKEA's own offsets, seen when IKEA writes them |
 | Sensor resets by MG24 | How often the MCU reset the sensor; each reset triggers a rewrite |
 | Bus transactions seen, Sniffer frame errors | Bus health |
+| **CO2 calibration reference** (config) | The CO₂ level for **Calibrate CO2**, 420 ppm by default |
+| Calibrate CO2 (button) | Forced recalibration to the reference, at the next poll |
+| **CO2 self-calibration** (config) | The sensor's automatic self-calibration; on by default |
+| CO2 factory reset (button) | Erases the CO₂ calibration history and settings |
+| CO2 self-calibration in sensor | The setting as read from the sensor: once after boot, after each change, and on **Read CO2 self-calibration** |
+| CO2 calibration correction | How far the last recalibration moved the reading, in ppm |
+| CO2 last result | `FRC ok: …`, `ASC on/off`, or why a CO₂ command failed |
 
 ### Tuning the offset
 
@@ -217,6 +245,30 @@ To check an offset quickly:
 To find the right offset, put a reference thermometer next to the ALPSTUGA and let both
 settle for at least an hour. Do this with the XIAO installed and the case closed. The
 XIAO's own heat adds to IKEA's error: in the build shown, the result was −5 °C.
+
+### Calibrating CO₂
+
+The SEN63C's CO₂ accuracy is ±(100 ppm + 10 % of the reading), and the sensor corrects
+itself over time with its automatic self-calibration (ASC). ASC assumes the ALPSTUGA sees
+fresh air (about 400 ppm) at least once a week. If yours reads high and doesn't recover,
+recalibrate it by hand:
+
+1. Put the ALPSTUGA outdoors or at a wide-open window, out of the sun and away from people,
+   for at least 10 minutes, until the CO₂ reading is stable. If you have a trusted CO₂ meter,
+   put it next to the ALPSTUGA instead and use its reading.
+2. Set **CO2 calibration reference** to the real level: about 420 ppm outdoors, or your
+   meter's value.
+3. Press **Calibrate CO2**. **CO2 last result** shows `FRC ok` with the correction, usually
+   within 15 s.
+
+The recalibration is stored in the sensor and survives power cycles. The XIAO only runs
+it once the sensor has been measuring for 3 minutes since boot or the last reset, as the
+datasheet asks.
+
+Turn **CO2 self-calibration** off only if the ALPSTUGA never sees fresh air, for example
+in a room that is always occupied. The sensor turns ASC back on whenever it resets, so the
+XIAO turns it off again after every reset. **CO2 factory reset** erases the calibration
+history; the sensor then starts its self-calibration from scratch.
 
 ### Debugging
 

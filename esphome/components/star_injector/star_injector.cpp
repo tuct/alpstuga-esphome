@@ -15,6 +15,23 @@ static const char *const TAG = "star_injector";
 static constexpr uint16_t CMD_READ_MEASURED_VALUES_SEN63C = 0x0471;
 static constexpr uint16_t CMD_SET_TEMPERATURE_OFFSET = 0x60B2;
 static constexpr uint16_t CMD_DEVICE_RESET = 0xD304;
+static constexpr uint16_t CMD_START_MEASUREMENT = 0x0021;
+static constexpr uint16_t CMD_STOP_MEASUREMENT = 0x0104;
+static constexpr uint16_t CMD_CO2_FORCED_RECALIBRATION = 0x6707;
+static constexpr uint16_t CMD_CO2_FACTORY_RESET = 0x6754;
+static constexpr uint16_t CMD_CO2_AUTOMATIC_SELF_CALIBRATION = 0x6711;
+
+// After Stop Measurement: at least 1400 ms before an idle-mode command (datasheet, FRC sequence)
+static constexpr uint32_t CO2_STOP_WAIT_MS = 1400;
+static constexpr uint32_t CO2_FRC_EXEC_MS = 500;
+static constexpr uint32_t CO2_FACTORY_RESET_EXEC_MS = 1400;
+static constexpr uint32_t CO2_ASC_EXEC_MS = 20;
+// FRC needs the sensor measuring for at least 3 min
+static constexpr uint32_t CO2_FRC_MIN_MEASURING_MS = 3 * 60 * 1000;
+// Bus busy / arbitration lost: retry each loop (~16 ms) this many times
+static constexpr uint16_t CO2_MAX_TRIES = 60;
+// Stop Measurement failed after this many polls: give up
+static constexpr uint8_t CO2_MAX_STOP_FAILURES = 3;
 
 // Standard mode: tLOW >= 4.7 us, tHIGH >= 4.0 us. With the setup waits this gives ~60 kHz.
 static constexpr uint32_t HALF_US = 5;
@@ -165,6 +182,10 @@ void StarInjector::setup() {
     this->frame_errors_sensor_->publish_state(0);
   this->publish_write_state_();
 
+  // Read the ASC setting once: the sensor may have kept it since before our boot
+  if (this->co2_asc_binary_sensor_ != nullptr)
+    this->asc_read_pending_ = true;
+
   this->last_edge_us_ = micros();
   this->sda_pin_->attach_interrupt(StarInjector::gpio_intr, this, gpio::INTERRUPT_FALLING_EDGE);
 }
@@ -190,8 +211,11 @@ void StarInjector::loop() {
       now - this->last_ok_ms_ >= this->rewrite_interval_)
     this->request_write();
 
-  if (this->pending_)
+  // Our offset write waits while the CO2 sequence owns the sensor
+  if (this->pending_ && this->co2_phase_ == Co2Phase::NONE)
     this->try_write_(now);
+
+  this->co2_loop_(now);
 }
 
 // ---------------------------------------------------------------- decoder (loop)
@@ -265,9 +289,22 @@ void StarInjector::decode_(const uint8_t *data, size_t len) {
       ESP_LOGI(TAG, "Host reset the sensor (0xD304)");
       if (this->host_resets_sensor_ != nullptr)
         this->host_resets_sensor_->publish_state(this->host_resets_);
+      this->measuring_since_ms_ = millis();
+      // The reset turned ASC back on (volatile), and cut short any CO2 sequence
+      if (this->asc_desired_ == 0)
+        this->asc_pending_ = true;
+      if (this->co2_asc_binary_sensor_ != nullptr)
+        this->co2_asc_binary_sensor_->publish_state(true);
+      if (this->co2_phase_ != Co2Phase::NONE && this->co2_phase_ != Co2Phase::WAIT_POLL) {
+        ESP_LOGW(TAG, "Host reset the sensor during the CO2 sequence: running it again after the next poll");
+        this->co2_phase_ = Co2Phase::NONE;
+      }
       // The reset cleared our slot: write again once the host is done
       if (this->started_)
         this->request_write();
+    } else if (cmd == CMD_READ_MEASURED_VALUES_SEN63C && this->co2_phase_ != Co2Phase::NONE &&
+               this->co2_phase_ != Co2Phase::WAIT_POLL) {
+      ESP_LOGW(TAG, "Host polled while the sensor was stopped for the CO2 sequence: it got no values this time");
     } else if (cmd == CMD_SET_TEMPERATURE_OFFSET) {
       uint16_t w[4];
       if (len != 3 + 4 * 3 || !this->words_(data + 3, 4, w)) {
@@ -294,6 +331,8 @@ void StarInjector::decode_(const uint8_t *data, size_t len) {
   this->last_cmd_ = 0;
   if (cmd != CMD_READ_MEASURED_VALUES_SEN63C)
     return;
+  // A poll just finished: the next one is ~10 s away
+  this->co2_poll_seen_ = true;
   uint16_t w[7];
   if (len != 1 + 7 * 3 || !this->words_(data + 1, 7, w)) {
     ESP_LOGW(TAG, "Bad measured values frame (%u bytes)", (unsigned) len);
@@ -464,6 +503,346 @@ Result StarInjector::write_frame_(const uint8_t *data, size_t len) {
   return res;
 }
 
+uint8_t StarInjector::read_byte_(bool ack, Result &res) {
+  uint8_t value = 0;
+  // SDA released by write_byte_'s ACK or the previous read's ACK
+  for (int bit = 0; bit < 8; bit++) {
+    esp_rom_delay_us(HALF_US);
+    gpio_set_level(this->scl_, 1);
+    // The sensor may stretch the clock
+    if (!this->wait_high_(this->scl_)) {
+      res = Result::SCL_STUCK;
+      return 0;
+    }
+    esp_rom_delay_us(HALF_US);
+    value = (value << 1) | (gpio_get_level(this->sda_) ? 1 : 0);
+    gpio_set_level(this->scl_, 0);
+  }
+  // ACK (low) for every byte but the last, NACK (released) on the last
+  esp_rom_delay_us(1);
+  gpio_set_level(this->sda_, ack ? 0 : 1);
+  esp_rom_delay_us(HALF_US);
+  gpio_set_level(this->scl_, 1);
+  if (!this->wait_high_(this->scl_)) {
+    res = Result::SCL_STUCK;
+    return 0;
+  }
+  esp_rom_delay_us(HALF_US);
+  gpio_set_level(this->scl_, 0);
+  esp_rom_delay_us(1);
+  gpio_set_level(this->sda_, 1);
+  return value;
+}
+
+Result StarInjector::read_frame_(uint8_t *out, size_t len) {
+  this->fail_byte_ = 0;
+  for (int i = 0; i < 20; i++) {
+    if (!gpio_get_level(this->sda_) || !gpio_get_level(this->scl_))
+      return Result::BUS_BUSY;
+    esp_rom_delay_us(5);
+  }
+
+  Result res = Result::OK;
+  portENTER_CRITICAL(&this->lock_);
+  if (!gpio_get_level(this->sda_) || !gpio_get_level(this->scl_)) {
+    res = Result::BUS_BUSY;
+  } else {
+    gpio_set_level(this->sda_, 0);
+    esp_rom_delay_us(HALF_US);
+    gpio_set_level(this->scl_, 0);
+    esp_rom_delay_us(HALF_US);
+    // Address with the read bit. NACK: the sensor is still busy with the command.
+    res = this->write_byte_((this->address_ << 1) | 1);
+    for (size_t i = 0; i < len && res == Result::OK; i++)
+      out[i] = this->read_byte_(i + 1 < len, res);
+    if (res == Result::OK || res == Result::NACK)
+      this->stop_();
+  }
+  gpio_set_level(this->sda_, 1);
+  gpio_set_level(this->scl_, 1);
+  REG_WRITE(GPIO_STATUS_W1TC_REG, this->sda_mask_);
+  portEXIT_CRITICAL(&this->lock_);
+  return res;
+}
+
+// ---------------------------------------------------------------- CO2 (idle-mode commands)
+
+void StarInjector::request_co2_forced_recalibration(uint16_t reference_ppm) {
+  this->frc_reference_ = reference_ppm;
+  this->frc_pending_ = true;
+  ESP_LOGI(TAG, "CO2 forced recalibration to %u ppm requested", reference_ppm);
+  this->co2_result_("waiting for the next poll");
+}
+
+void StarInjector::request_co2_factory_reset() {
+  this->factory_reset_pending_ = true;
+  ESP_LOGI(TAG, "CO2 factory reset requested");
+  this->co2_result_("waiting for the next poll");
+}
+
+void StarInjector::set_co2_automatic_self_calibration(bool enabled) {
+  const int8_t want = enabled ? 1 : 0;
+  if (want == this->asc_desired_)
+    return;
+  const int8_t before = this->asc_desired_;
+  this->asc_desired_ = want;
+  // The sensor starts with ASC on: nothing to write for "on" unless we turned it off
+  if (!enabled || before == 0)
+    this->asc_pending_ = true;
+}
+
+bool StarInjector::co2_pending_() const {
+  if (this->factory_reset_pending_ || this->asc_pending_ || this->asc_read_pending_)
+    return true;
+  return this->frc_pending_ && millis() - this->measuring_since_ms_ >= CO2_FRC_MIN_MEASURING_MS;
+}
+
+void StarInjector::co2_result_(const char *msg) {
+  if (this->co2_last_result_text_sensor_ != nullptr)
+    this->co2_last_result_text_sensor_->publish_state(msg);
+}
+
+bool StarInjector::co2_send_(uint16_t cmd, const uint16_t *args, size_t n_args) {
+  uint8_t frame[1 + 2 + 2 * 3];
+  size_t n = 0;
+  frame[n++] = this->address_ << 1;
+  frame[n++] = cmd >> 8;
+  frame[n++] = cmd & 0xFF;
+  for (size_t i = 0; i < n_args && i < 2; i++) {
+    const uint8_t hi = args[i] >> 8, lo = args[i] & 0xFF;
+    frame[n++] = hi;
+    frame[n++] = lo;
+    frame[n++] = crc8(hi, lo);
+  }
+  this->co2_res_ = this->write_frame_(frame, n);
+  if ((this->co2_res_ == Result::BUS_BUSY || this->co2_res_ == Result::ARBITRATION_LOST) &&
+      ++this->co2_tries_ < CO2_MAX_TRIES)
+    return false;
+  this->co2_tries_ = 0;
+  return true;
+}
+
+bool StarInjector::co2_read_word_() {
+  uint8_t buf[3];
+  this->co2_res_ = this->read_frame_(buf, 3);
+  if ((this->co2_res_ == Result::BUS_BUSY || this->co2_res_ == Result::ARBITRATION_LOST) &&
+      ++this->co2_tries_ < CO2_MAX_TRIES)
+    return false;
+  this->co2_tries_ = 0;
+  if (this->co2_res_ == Result::OK) {
+    if (crc8(buf[0], buf[1]) != buf[2])
+      this->co2_res_ = Result::BAD_CRC;
+    else
+      this->co2_word_ = (buf[0] << 8) | buf[1];
+  }
+  return true;
+}
+
+// Picks the next command for this idle window; STARTING when none is left
+void StarInjector::co2_next_(uint32_t now) {
+  this->co2_phase_ms_ = now;
+  this->co2_tries_ = 0;
+  if (this->factory_reset_pending_) {
+    this->co2_phase_ = Co2Phase::FACTORY_RESET;
+  } else if (this->asc_pending_) {
+    this->co2_phase_ = Co2Phase::ASC_SET;
+  } else if (this->asc_read_pending_) {
+    this->co2_phase_ = Co2Phase::ASC_GET;
+  } else if (this->frc_pending_ && now - this->measuring_since_ms_ >= CO2_FRC_MIN_MEASURING_MS) {
+    this->co2_phase_ = Co2Phase::FRC;
+  } else {
+    this->co2_phase_ = Co2Phase::STARTING;
+  }
+  this->co2_wait_ms_ = 0;
+}
+
+void StarInjector::co2_loop_(uint32_t now) {
+  if (!this->started_)
+    return;
+  // Each phase first waits co2_wait_ms_ after co2_phase_ms_
+  if (now - this->co2_phase_ms_ < this->co2_wait_ms_)
+    return;
+
+  switch (this->co2_phase_) {
+    case Co2Phase::NONE:
+      if (this->co2_pending_()) {
+        this->co2_phase_ = Co2Phase::WAIT_POLL;
+        this->co2_poll_seen_ = false;
+        this->co2_phase_ms_ = now;
+        this->co2_wait_ms_ = 0;
+        ESP_LOGD(TAG, "CO2: waiting for the next host poll");
+      }
+      return;
+
+    case Co2Phase::WAIT_POLL: {
+      if (!this->co2_pending_()) {
+        this->co2_phase_ = Co2Phase::NONE;
+        return;
+      }
+      // Right after a poll, or with no host traffic at all for a while
+      const bool quiet_host = now - this->co2_phase_ms_ >= NO_TRAFFIC_TIMEOUT_MS;
+      if (!this->co2_poll_seen_ && !quiet_host)
+        return;
+      if (micros() - this->last_edge_us_ < this->idle_time_ * 1000)
+        return;
+      if (!this->co2_send_(CMD_STOP_MEASUREMENT, nullptr, 0))
+        return;
+      if (this->co2_res_ != Result::OK) {
+        ESP_LOGW(TAG, "CO2: Stop Measurement failed (%s), trying again after the next poll",
+                 this->co2_res_ == Result::NACK ? "not acknowledged" : "bus error");
+        this->co2_poll_seen_ = false;
+        this->co2_phase_ms_ = now;
+        if (++this->co2_stop_failures_ >= CO2_MAX_STOP_FAILURES) {
+          this->co2_stop_failures_ = 0;
+          this->frc_pending_ = this->factory_reset_pending_ = this->asc_pending_ = this->asc_read_pending_ = false;
+          this->co2_phase_ = Co2Phase::NONE;
+          this->co2_result_("failed: Stop Measurement not accepted");
+        }
+        return;
+      }
+      this->co2_stop_failures_ = 0;
+      ESP_LOGD(TAG, "CO2: measurement stopped");
+      this->co2_stopped_ms_ = now;
+      this->co2_phase_ = Co2Phase::STOPPED;
+      this->co2_phase_ms_ = now;
+      this->co2_wait_ms_ = CO2_STOP_WAIT_MS;
+      return;
+    }
+
+    case Co2Phase::STOPPED:
+      this->co2_next_(now);
+      return;
+
+    case Co2Phase::FACTORY_RESET:
+      if (!this->co2_send_(CMD_CO2_FACTORY_RESET, nullptr, 0))
+        return;
+      this->factory_reset_pending_ = false;
+      if (this->co2_res_ == Result::OK) {
+        ESP_LOGI(TAG, "CO2: factory reset done");
+        this->co2_result_("factory reset done");
+        // The reset also restored ASC to on
+        if (this->asc_desired_ == 0)
+          this->asc_pending_ = true;
+        if (this->co2_asc_binary_sensor_ != nullptr)
+          this->co2_asc_binary_sensor_->publish_state(true);
+      } else {
+        ESP_LOGW(TAG, "CO2: factory reset not accepted");
+        this->co2_result_("factory reset failed");
+      }
+      // Wait for it to finish before the next command
+      this->co2_next_(now);
+      this->co2_wait_ms_ = CO2_FACTORY_RESET_EXEC_MS;
+      return;
+
+    case Co2Phase::ASC_SET: {
+      const uint16_t arg = this->asc_desired_ == 0 ? 0x0000 : 0x0001;
+      if (!this->co2_send_(CMD_CO2_AUTOMATIC_SELF_CALIBRATION, &arg, 1))
+        return;
+      this->asc_pending_ = false;
+      if (this->co2_res_ != Result::OK) {
+        ESP_LOGW(TAG, "CO2: setting automatic self-calibration not accepted");
+        this->co2_result_("ASC setting failed");
+        this->co2_next_(now);
+        return;
+      }
+      // Read it back
+      this->co2_phase_ = Co2Phase::ASC_GET;
+      this->co2_phase_ms_ = now;
+      this->co2_wait_ms_ = CO2_ASC_EXEC_MS;
+      this->co2_tries_ = 0;
+      return;
+    }
+
+    case Co2Phase::ASC_GET:
+      // Get: the same command without arguments, then read padding + status
+      if (!this->co2_send_(CMD_CO2_AUTOMATIC_SELF_CALIBRATION, nullptr, 0))
+        return;
+      this->asc_read_pending_ = false;
+      if (this->co2_res_ != Result::OK) {
+        ESP_LOGW(TAG, "CO2: reading automatic self-calibration back failed");
+        this->co2_next_(now);
+        return;
+      }
+      this->co2_phase_ = Co2Phase::ASC_READ;
+      this->co2_phase_ms_ = now;
+      this->co2_wait_ms_ = CO2_ASC_EXEC_MS;
+      this->co2_tries_ = 0;
+      return;
+
+    case Co2Phase::ASC_READ:
+      if (!this->co2_read_word_())
+        return;
+      if (this->co2_res_ == Result::OK) {
+        const bool on = (this->co2_word_ & 0xFF) != 0;
+        ESP_LOGI(TAG, "CO2: automatic self-calibration is %s", on ? "on" : "off");
+        this->co2_result_(on ? "ASC on" : "ASC off");
+        if (this->co2_asc_binary_sensor_ != nullptr)
+          this->co2_asc_binary_sensor_->publish_state(on);
+      } else {
+        ESP_LOGW(TAG, "CO2: reading automatic self-calibration back failed");
+      }
+      this->co2_next_(now);
+      return;
+
+    case Co2Phase::FRC: {
+      const uint16_t arg = this->frc_reference_;
+      if (!this->co2_send_(CMD_CO2_FORCED_RECALIBRATION, &arg, 1))
+        return;
+      if (this->co2_res_ != Result::OK) {
+        this->frc_pending_ = false;
+        ESP_LOGW(TAG, "CO2: forced recalibration not accepted");
+        this->co2_result_("FRC failed: not accepted");
+        this->co2_next_(now);
+        return;
+      }
+      this->co2_phase_ = Co2Phase::FRC_READ;
+      this->co2_phase_ms_ = now;
+      this->co2_wait_ms_ = CO2_FRC_EXEC_MS;
+      this->co2_tries_ = 0;
+      return;
+    }
+
+    case Co2Phase::FRC_READ: {
+      if (!this->co2_read_word_())
+        return;
+      this->frc_pending_ = false;
+      if (this->co2_res_ != Result::OK) {
+        ESP_LOGW(TAG, "CO2: reading the forced recalibration result failed");
+        this->co2_result_("FRC result not readable");
+      } else if (this->co2_word_ == 0xFFFF) {
+        ESP_LOGW(TAG, "CO2: forced recalibration failed (0xFFFF)");
+        this->co2_result_("FRC failed (sensor returned 0xFFFF)");
+      } else {
+        const int32_t correction = static_cast<int32_t>(this->co2_word_) - 0x8000;
+        ESP_LOGI(TAG, "CO2: recalibrated to %u ppm, correction %" PRId32 " ppm", this->frc_reference_, correction);
+        char msg[48];
+        snprintf(msg, sizeof(msg), "FRC ok: %" PRId32 " ppm correction", correction);
+        this->co2_result_(msg);
+        if (this->co2_frc_correction_sensor_ != nullptr)
+          this->co2_frc_correction_sensor_->publish_state(correction);
+      }
+      this->co2_next_(now);
+      return;
+    }
+
+    case Co2Phase::STARTING:
+      if (!this->co2_send_(CMD_START_MEASUREMENT, nullptr, 0))
+        return;
+      if (this->co2_res_ != Result::OK) {
+        // The host's next poll would fail; it resets the sensor then, which starts it again
+        ESP_LOGE(TAG, "CO2: Start Measurement failed: %s", this->co2_res_ == Result::NACK ? "not acknowledged" : "bus error");
+      } else {
+        ESP_LOGD(TAG, "CO2: measurement started again, %" PRIu32 " ms after stopping", now - this->co2_stopped_ms_);
+      }
+      this->co2_phase_ = Co2Phase::NONE;
+      this->co2_phase_ms_ = now;
+      this->co2_wait_ms_ = 0;
+      // Stop/start keeps the STAR slots; rewrite ours anyway, it costs one frame
+      this->request_write();
+      return;
+  }
+}
+
 const char *StarInjector::get_last_result() const {
   switch (this->last_result_) {
     case Result::NONE:
@@ -480,6 +859,8 @@ const char *StarInjector::get_last_result() const {
       return "SCL held low";
     case Result::SDA_STUCK:
       return "SDA held low";
+    case Result::BAD_CRC:
+      return "bad CRC";
   }
   return "unknown";
 }
@@ -509,6 +890,8 @@ void StarInjector::dump_config() {
   LOG_SENSOR("  ", "Humidity", this->humidity_sensor_);
   LOG_SENSOR("  ", "Temperature", this->temperature_sensor_);
   LOG_SENSOR("  ", "CO2", this->co2_sensor_);
+  ESP_LOGCONFIG(TAG, "  CO2 automatic self-calibration: %s",
+                this->asc_desired_ < 0 ? "not managed" : (this->asc_desired_ ? "on" : "off"));
 }
 
 }  // namespace esphome::star_injector
