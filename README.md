@@ -277,9 +277,9 @@ photoacoustic NDIR sensor, plus VOC and NOx. Swapping one in is tempting, but **
 firmware doesn't work with a SEN66** (tested). It reads the sensor with `0x0471`, a
 command only the SEN63C has, while the SEN66 uses `0x0300`.
 
-The decoder still understands the SEN66's `0x0300` reads, VOC and NOx index included, and
-**Sensor model** shows which sensor the host reads. That only helps if the host polls a
-SEN66 itself, which IKEA's firmware doesn't.
+The `star_injector` component still decodes the SEN66's `0x0300` reads, with the optional
+`voc_index`, `nox_index` and `model` entries, for a host that does poll a SEN66. The
+ALPSTUGA YAML leaves them out.
 
 ### Debugging
 

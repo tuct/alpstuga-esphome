@@ -81,13 +81,6 @@ star_injector:
     name: Temperature
   co2:
     name: CO2
-  # Only with a SEN66 in place of the SEN63C (it reports VOC and NOx too)
-  voc_index:
-    name: VOC index
-  nox_index:
-    name: NOx index
-  model:
-    name: Sensor model
   # What IKEA's firmware writes into its own slots
   host_offset_slot_0:
     name: IKEA offset slot 0
