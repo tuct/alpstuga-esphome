@@ -29,6 +29,10 @@ static constexpr uint32_t CO2_FACTORY_RESET_EXEC_MS = 1400;
 static constexpr uint32_t CO2_ASC_EXEC_MS = 20;
 // FRC needs the sensor measuring for at least 3 min
 static constexpr uint32_t CO2_FRC_MIN_MEASURING_MS = 3 * 60 * 1000;
+// SEN63C: the first 24 s after Start Measurement condition the CO2 sensor. Stopping in that time
+// and then sending FRC/ASC/factory reset, or starting again within 24 s, sets the sticky CO2-1
+// error (datasheet 4.8.1). So no CO2 sequence until 24 s (plus margin) after any start.
+static constexpr uint32_t CO2_CONDITIONING_MS = 30000;
 // Bus busy / arbitration lost: retry each loop (~16 ms) this many times
 static constexpr uint16_t CO2_MAX_TRIES = 60;
 // Stop Measurement failed after this many polls: give up
@@ -303,6 +307,9 @@ void StarInjector::decode_(const uint8_t *data, size_t len) {
       // The reset cleared our slot: write again once the host is done
       if (this->started_)
         this->request_write();
+    } else if (cmd == CMD_START_MEASUREMENT) {
+      // The CO2 sensor conditions for 24 s from here
+      this->measuring_since_ms_ = millis();
     } else if ((cmd == CMD_READ_MEASURED_VALUES_SEN63C || cmd == CMD_READ_MEASURED_VALUES_SEN66) &&
                this->co2_phase_ != Co2Phase::NONE && this->co2_phase_ != Co2Phase::WAIT_POLL) {
       ESP_LOGW(TAG, "Host polled while the sensor was stopped for the CO2 sequence: it got no values this time");
@@ -610,9 +617,12 @@ void StarInjector::set_co2_automatic_self_calibration(bool enabled) {
 }
 
 bool StarInjector::co2_pending_() const {
+  const uint32_t measuring = millis() - this->measuring_since_ms_;
+  if (measuring < CO2_CONDITIONING_MS)
+    return false;
   if (this->factory_reset_pending_ || this->asc_pending_ || this->asc_read_pending_)
     return true;
-  return this->frc_pending_ && millis() - this->measuring_since_ms_ >= CO2_FRC_MIN_MEASURING_MS;
+  return this->frc_pending_ && measuring >= CO2_FRC_MIN_MEASURING_MS;
 }
 
 void StarInjector::co2_result_(const char *msg) {
@@ -852,6 +862,7 @@ void StarInjector::co2_loop_(uint32_t now) {
       } else {
         ESP_LOGD(TAG, "CO2: measurement started again, %" PRIu32 " ms after stopping", now - this->co2_stopped_ms_);
       }
+      this->measuring_since_ms_ = now;
       this->co2_phase_ = Co2Phase::NONE;
       this->co2_phase_ms_ = now;
       this->co2_wait_ms_ = 0;

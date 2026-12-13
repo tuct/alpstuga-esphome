@@ -98,6 +98,10 @@ following one:
    correction);
 3. starts the measurement again (`0x0021`) and rewrites slot 2.
 
+The XIAO never does this within 30 s of a measurement start, its own or IKEA's: the SEN63C
+conditions its CO₂ sensor for the first 24 s, and stopping it for these commands in that
+time sets a CO₂ sensor error (datasheet section 4.8.1).
+
 This takes 2 to 3.5 s, so the MCU's next poll finds the sensor measuring again. Stopping
 is not a reset, so the temperature offsets in all slots should stay; the XIAO rewrites
 slot 2 afterwards anyway. The CO₂ value takes up to about 25 s to come back after a
