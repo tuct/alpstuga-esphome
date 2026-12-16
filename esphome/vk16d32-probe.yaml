@@ -1,0 +1,160 @@
+# ESP32-S3 probe for the VINKA VK16D32 LED driver (U3 on the ALPSTUGA main board).
+# There is no public datasheet, so this does not assume a protocol: it bit-bangs the
+# 2-wire bus open-drain and lets you send raw frames from Home Assistant, in real-I2C
+# style (MSB first, ACK) or TM1640/TM1650 style (LSB first, ACK clock or none).
+#
+# Before connecting:
+# - Measure SCL and SDA idle levels against GND. The S3 is NOT 5 V tolerant: if
+#   either line idles above 3.6 V, don't connect it.
+# - The MG24 drives this bus too. Hold it in reset (RST pad to GND) or the two
+#   masters collide; the actions refuse to run if the bus isn't idle.
+# - Share GND with the ALPSTUGA.
+#
+# Found so far: real I2C, the VK16D32 ACKs at 7-bit address 0x42 (write byte 0x84).
+# SDA/SCL had to be swapped against the first wiring plan.
+# U3 pin 11 = SDA (R14), pin 12 = SCL (R15); R14/R15 pads are the easier place to solder.
+# Register map (read back, no datasheet): write "84 <reg> <data...>", auto-increment,
+# reads work. Only 5 address bits: 32 registers, mirrored every 0x20.
+#   0x00-0x0F  RAM; the datasheet uses 0x00-0x0B only (one byte per GRID, bit0-7 = SEG1-8)
+#   0x10       LED current, bits 0-2: level 0-7 = 4.37-35 mA (default 7 = 35 mA)
+#   0x11       scanned GRIDs - 1, 0x0B = 12 GRIDs (default)
+#   0x12       bit0 normal mode (0 = shutdown, power-up state), bit1 display on
+#   0x13-0x1F  read 00, not writable
+# Datasheet (found later, confirms the above):
+#   https://www.szvinka.com/uploadfile/Datasheet/LED/VK16D32/VK16D32_V1.2-EN%20.pdf
+#   Pin 3 GND, 4 VDD, 11 SDA, 12 SCL, 19-24 + 1-2 SEG1-8, 5-10 + 13-18 GRID1-12.
+# Lights only with the former MG24 enable lines high (3.3 V on the MCU side of the resistor):
+#   A: R19 -> Q9, B: R26 -> Q10, C: R16/R17, D: R20-R22, E: R28. Each powers a part
+#   of the LEDs: all five high are needed for every segment (IKEA likely PWM'd them).
+#   D feeds digit 4 (more LEDs, brighter): it needs its own PWM at about 50 % of the
+#   others to match digits 1-3 (see alpstuga-display.yaml).
+# Display RAM map (mapped photo by photo, RAM all-on needs 0x12 = FF):
+#   0x00 digit 1, 0x01 digit 2, 0x02 digit 3: bit0..6 = segment A..G (A top, B upper
+#        right, C lower right, D bottom, E lower left, F upper left, G middle)
+#        bit7: 0x00 droplet icon (LEDA), 0x01 decimal dot (LED2_H), 0x02 thermometer (LEDC)
+#   0x03/0x04/0x05 digit 4 (dot matrix), 3 layers LED4_x1/x2/x3, bit0..6 = A..G, bit7 none
+#   0x06 CO2 label: bit0 CO3, bit5 CO2, bit6 CO1
+#   0x07 bit0 lower colon dot (LED2_I), bit1 upper colon dot (LED2_J),
+#        bit2..7 the 6 inner dots of digit 4 (LED4_H1-3, I1-3)
+#   0x08 PM2.5 label: bit0 PM3, bit2 PM1, bit3 PM2, bit4 PM4, bit5 PM5
+#   0x09, 0x0A, 0x0C-0x0F: nothing
+#   0x0B bit0 AM, bit1 AM2, bit2 PM, bit3 PM (blue)
+# Not on the VK16D32: LED_RGB, LED_Pair.
+substitutions:
+  name: vk16d32-probe
+  friendly_name: VK16D32 Probe
+  sda_pin: "5"
+  scl_pin: "4"
+  bus_khz: "50"
+  vk_addr: "0x42"
+
+esphome:
+  name: ${name}
+  friendly_name: ${friendly_name}
+  includes:
+    - vk_probe.h
+  on_boot:
+    priority: 600
+    then:
+      - lambda: 'vk_probe::setup(${sda_pin}, ${scl_pin}, ${bus_khz});'
+
+esp32:
+  board: esp32-s3-devkitc-1
+  framework:
+    type: esp-idf
+
+logger:
+
+api:
+  encryption:
+    key: !secret api_key
+  actions:
+    # frames: "70 21; 70 81" = two transactions, each START bytes... STOP
+    - action: vk_send
+      variables:
+        frames: string
+        lsb_first: bool
+        ack_clock: bool
+      then:
+        - lambda: 'id(vk_result).publish_state(vk_probe::send_frames(frames, lsb_first, ack_clock));'
+    - action: vk_scan
+      then:
+        - lambda: 'id(vk_result).publish_state(vk_probe::scan());'
+    # reg: "00" sets the register pointer first (repeated START); "" reads straight away
+    - action: vk_read
+      variables:
+        reg: string
+        count: int
+      then:
+        - lambda: 'id(vk_result).publish_state(vk_probe::read(${vk_addr}, reg, count));'
+    # Sends frames with every "XX" replaced by first..last (decimal), one step every
+    # step_ms, MSB first with ACK. "Last result" shows the current value: watch the display.
+    - action: vk_sweep
+      variables:
+        frames: string
+        first: int
+        last: int
+        step_ms: int
+      then:
+        - script.stop: sweep
+        - lambda: |-
+            id(sw_frames) = frames;
+            id(sw_i) = first;
+            id(sw_last) = last;
+            id(sw_ms) = step_ms < 50 ? 50 : step_ms;
+        - script.execute: sweep
+
+ota:
+  - platform: esphome
+    password: !secret ota_password
+
+wifi:
+  ssid: !secret wifi_ssid
+  password: !secret wifi_password
+  ap:
+    ssid: "VK16D32-PROBE"
+    password: !secret wifi_ap_password
+
+captive_portal:
+
+text_sensor:
+  - platform: template
+    id: vk_result
+    name: Last result
+
+globals:
+  - id: sw_frames
+    type: std::string
+  - id: sw_i
+    type: int
+  - id: sw_last
+    type: int
+  - id: sw_ms
+    type: int
+    initial_value: "1500"
+
+script:
+  - id: sweep
+    mode: restart
+    then:
+      - while:
+          condition:
+            lambda: 'return id(sw_i) <= id(sw_last);'
+          then:
+            - lambda: |-
+                char b[16];
+                snprintf(b, sizeof(b), "XX=%02X: ", id(sw_i) & 0xFF);
+                std::string r = vk_probe::send_frames(vk_probe::fill(id(sw_frames), id(sw_i)), false, true);
+                id(vk_result).publish_state(b + r);
+                id(sw_i)++;
+            - delay: !lambda 'return id(sw_ms);'
+
+button:
+  - platform: template
+    name: Scan I2C addresses
+    on_press:
+      - lambda: 'id(vk_result).publish_state(vk_probe::scan());'
+  - platform: template
+    name: Stop sweep
+    on_press:
+      - script.stop: sweep
