@@ -1,0 +1,401 @@
+# ESP32-S3 driving the ALPSTUGA front display on a unit with the MG24 removed.
+# The display is a VINKA VK16D32 (U3), plain I2C at 0x42; see components/vk16d32
+# and the RAM map in vk16d32-probe.yaml.
+#
+# Wiring:
+#   S3 GPIO5 (XIAO D4) -> SDA: R14 pad or U3 pin 11
+#   S3 GPIO4 (XIAO D3) -> SCL: R15 pad or U3 pin 12
+#   GND shared.
+#   The five former MG24 enable lines, MCU side of the resistors: A (R19 -> Q9),
+#   B (R26 -> Q10), C (R16/R17), D (R20-R22), E (R28). Each powers a part of the
+#   LEDs: all five are needed for every segment.
+#   Line D (R20-R22) feeds digit 4 (the brighter one with more LEDs): it goes to
+#   digit4_pin instead, for its own PWM at about 50 % of the others ("Digit 4
+#   brightness"). A, B, C and E stay together on enable_pin.
+#   Never to 3.3 V at the same time as to the GPIO.
+# The S3 is not 5 V tolerant: SDA/SCL must idle at 3.6 V or below.
+#
+# "Display mode": time (24 h or 12 h with AM/PM, blinking colon), temperature,
+# humidity, PM2.5 or CO2, each with its icon. A non-empty "Display text" wins.
+# Temperature, humidity, PM2.5 and CO2 are fake template values for now.
+substitutions:
+  # Same device name as vk16d32-probe.yaml: it is the same S3.
+  name: vk16d32-probe
+  friendly_name: VK16D32 Probe
+  sda_pin: GPIO5
+  scl_pin: GPIO4
+  enable_pin: GPIO6  # XIAO D5
+  digit4_pin: GPIO2  # XIAO D1
+  # Status LED (LED_RGB), not on the VK16D32: driven straight from the S3 through
+  # the board's resistors (left side, active high).
+  red_pin: GPIO7     # XIAO D8 -> R4 (821, 820 ohm)
+  green_pin: GPIO8   # XIAO D9 -> R3 (511, 510 ohm)
+  blue_pin: GPIO9    # XIAO D10 -> R5 (391, 390 ohm)
+  # Not used here: LED_Pair (bottom pad of R23, active high), the bottom buttons
+  # K1-K4 (left pad of C18, C19, C20, right pad of C21) and the light sensor.
+  # Top button: right pad of C22 (photo in images/esp32-display-wiring.jpg).
+  button_pin: GPIO3  # XIAO D2, a strapping pin but fine as an input after boot
+  # LED current, register 0x10: level 0-7 = 4.37-35 mA in 4.37 mA steps. 4 = 21.9 mA.
+  led_current: "4"
+
+esphome:
+  name: ${name}
+  friendly_name: ${friendly_name}
+  includes:
+    - rock_dodge.h
+
+external_components:
+  - source:
+      type: local
+      path: components
+    components: [vk16d32]
+
+esp32:
+  board: esp32-s3-devkitc-1
+  framework:
+    type: esp-idf
+
+logger:
+
+api:
+  encryption:
+    key: !secret api_key
+
+ota:
+  - platform: esphome
+    password: !secret ota_password
+
+wifi:
+  ssid: !secret wifi_ssid
+  password: !secret wifi_password
+  ap:
+    ssid: "ALPSTUGA-DISPLAY"
+    password: !secret wifi_ap_password
+
+captive_portal:
+
+time:
+  - platform: homeassistant
+    id: ha_time
+
+i2c:
+  sda: ${sda_pin}
+  scl: ${scl_pin}
+  frequency: 50kHz
+  scan: true
+
+vk16d32:
+  id: front
+  update_interval: 500ms
+  brightness: ${led_current}
+  lambda: |-
+    auto test = id(digit4_test).active_index();
+    if (test.has_value() && *test > 0) {
+      if (*test <= 3) {
+        it.set_raw(0x02 + *test, 0x7F);  // one layer: 0x03, 0x04 or 0x05, segments A-G
+      } else if (*test == 4) {
+        it.set_raw(0x07, 0xFC);  // the 6 inner dots
+      } else {
+        it.set_raw(0x07, 1 << (*test - 3));  // one inner dot: options 5-10 = bits 2-7
+      }
+      return;
+    }
+    if (id(light_all).state) {
+      for (uint8_t reg = 0; reg < 12; reg++)
+        it.set_raw(reg, 0xFF);
+      return;
+    }
+    const std::string &text = id(display_text).state;
+    if (!text.empty()) {
+      it.print(text.c_str());
+      return;
+    }
+    // Modes: 0 time, 1 temperature, 2 humidity, 3 PM2.5, 4 CO2, 5 Rock Dodge.
+    float v;
+    switch (id(display_mode).active_index().value_or(0)) {
+      case 5:
+        rock_dodge::game.draw(it, millis());
+        break;
+      case 1:  // "21.5°" with the thermometer icon
+        v = id(temperature).state;
+        if (std::isnan(v)) {
+          it.print("----");
+        } else {
+          it.printf("%4.1f*", v);  // '*' draws the degree sign
+        }
+        it.set_icon(vk16d32::ICON_THERMOMETER);
+        break;
+      case 2:  // " 45%" with the droplet icon
+        v = id(humidity).state;
+        if (std::isnan(v)) {
+          it.print("----");
+        } else {
+          it.printf("%3.0f%%", clamp(v, 0.0f, 100.0f));
+        }
+        it.set_icon(vk16d32::ICON_DROPLET);
+        break;
+      case 3:  // "  12" with the PM2.5 label
+        v = id(pm_2_5).state;
+        if (std::isnan(v)) {
+          it.print("----");
+        } else {
+          it.printf("%4.0f", clamp(v, 0.0f, 9999.0f));
+        }
+        it.set_icon(vk16d32::ICON_PM25);
+        break;
+      case 4:  // " 650" with the CO2 label
+        v = id(co2).state;
+        if (std::isnan(v)) {
+          it.print("----");
+        } else {
+          it.printf("%4.0f", clamp(v, 0.0f, 9999.0f));
+        }
+        it.set_icon(vk16d32::ICON_CO2);
+        break;
+      default: {  // time, colon blinking every second
+        auto now = id(ha_time).now();
+        if (!now.is_valid()) {
+          it.print("----");
+          break;
+        }
+        bool colon = now.second % 2 == 0;
+        if (id(clock_format).active_index().value_or(0) == 1) {
+          // 12 h: " 9:05" with AM or PM
+          int hour = now.hour % 12 == 0 ? 12 : now.hour % 12;
+          if (colon) {
+            it.printf("%2d:%02d", hour, now.minute);
+          } else {
+            it.printf("%2d%02d", hour, now.minute);
+          }
+          it.set_icon(now.hour < 12 ? vk16d32::ICON_AM : vk16d32::ICON_PM);
+        } else {
+          it.strftime(colon ? "%H:%M" : "%H%M", now);
+        }
+        break;
+      }
+    }
+
+# Rock Dodge (rock_dodge.h): steps the game and redraws only while its mode is shown.
+interval:
+  - interval: 50ms
+    then:
+      - lambda: |-
+          if (id(display_mode).active_index().value_or(0) != 5)
+            return;
+          if (rock_dodge::game.tick(millis()))
+            id(front).update();
+
+button:
+  - platform: template
+    name: Game left
+    on_press:
+      - lambda: |-
+          rock_dodge::game.press(-1, millis());
+          id(front).update();
+  - platform: template
+    name: Game right
+    on_press:
+      - lambda: |-
+          rock_dodge::game.press(1, millis());
+          id(front).update();
+
+# Fake values for now: replace each with a homeassistant (or sen6x) sensor, same id.
+sensor:
+  - platform: template
+    id: temperature
+    internal: true
+    lambda: "return 21.5;"
+    update_interval: 60s
+  - platform: template
+    id: humidity
+    internal: true
+    lambda: "return 45.0;"
+    update_interval: 60s
+  - platform: template
+    id: pm_2_5
+    internal: true
+    lambda: "return 12.0;"
+    update_interval: 60s
+  - platform: template
+    id: co2
+    internal: true
+    lambda: "return 650.0;"
+    update_interval: 60s
+
+# Display light: off = display-on bit cleared and the enable lines low. On = display
+# on; the slider sets only the PWM duty on the enable lines. The LED current stays at
+# led_current (vk16d32 brightness): the blue PM LED (LED_PMA) burned out after a long
+# all-on test at the chip default of 35 mA with the enable lines at 100 %.
+output:
+  - platform: ledc
+    id: enable_pwm
+    pin: ${enable_pin}
+    # 10 and 20 kHz flicker (beat with the chip's multiplexing), 25 kHz does not.
+    frequency: 25000Hz
+  - platform: ledc
+    id: digit4_pwm
+    pin: ${digit4_pin}
+    frequency: 25000Hz
+  # LED_RGB: plain PWM, no multiplexing to beat against.
+  - platform: ledc
+    id: status_red
+    pin: ${red_pin}
+    frequency: 1000Hz
+  - platform: ledc
+    id: status_green
+    pin: ${green_pin}
+    frequency: 1000Hz
+  - platform: ledc
+    id: status_blue
+    pin: ${blue_pin}
+    frequency: 1000Hz
+  - platform: template
+    id: vk_brightness
+    type: float
+    # Usable duty range, measured: below 0.034 (30 % slider at gamma 2.8) it does not
+    # work, above 0.535 (80 %) it gets no brighter. The slider now spans just that.
+    min_power: 0.034
+    max_power: 0.535
+    zero_means_zero: true
+    write_action:
+      - lambda: |-
+          id(main_duty) = state;
+          id(front).set_display_on(state > 0.0f);
+          id(enable_pwm).set_level(state);
+      - script.execute: apply_digit4
+
+globals:
+  - id: main_duty
+    type: float
+    initial_value: "0.0"
+
+script:
+  # Digit 4 gets the main duty scaled by "Digit 4 brightness".
+  - id: apply_digit4
+    then:
+      - lambda: |-
+          float pct = id(digit4_level).state;
+          if (std::isnan(pct))
+            pct = 100.0f;
+          id(digit4_pwm).set_level(id(main_duty) * pct / 100.0f);
+  - id: light_all_timeout
+    mode: restart
+    then:
+      - delay: 5min
+      - switch.turn_off: light_all
+
+# Digit 4 has more LEDs and looks brighter: its enable line has its own PWM.
+number:
+  - platform: template
+    id: digit4_level
+    name: Digit 4 brightness
+    entity_category: config
+    unit_of_measurement: "%"
+    min_value: 0
+    max_value: 100
+    step: 1
+    # 50 % makes digit 4 match digits 1-3 (measured with "Light all").
+    initial_value: 50
+    optimistic: true
+    restore_value: true
+    on_value:
+      - script.execute: apply_digit4
+
+select:
+  - platform: template
+    id: display_mode
+    name: Display mode
+    optimistic: true
+    restore_value: true
+    options:
+      - Time
+      - Temperature
+      - Humidity
+      - PM2.5
+      - CO2
+      - Rock Dodge
+    initial_option: Time
+  - platform: template
+    id: clock_format
+    name: Clock format
+    optimistic: true
+    restore_value: true
+    options:
+      - 24 h
+      - 12 h
+    initial_option: 24 h
+
+  # For mapping where the LEDs of digit 4 sit: lights only one group of it.
+  - platform: template
+    id: digit4_test
+    name: Digit 4 test
+    entity_category: config
+    optimistic: true
+    options:
+      - "Off"
+      - Layer 1 (0x03)
+      - Layer 2 (0x04)
+      - Layer 3 (0x05)
+      - Inner dots (0x07)
+      - Inner dot bit 2
+      - Inner dot bit 3
+      - Inner dot bit 4
+      - Inner dot bit 5
+      - Inner dot bit 6
+      - Inner dot bit 7
+    initial_option: "Off"
+
+# Top button: a short press steps to the next display mode. Assumed to pull the line
+# to GND when pressed (C22 as debounce capacitor); swap "inverted" if it reads backwards.
+binary_sensor:
+  - platform: gpio
+    name: Top button
+    pin:
+      number: ${button_pin}
+      mode: INPUT_PULLUP
+      inverted: true
+      ignore_strapping_warning: true
+    filters:
+      - delayed_on_off: 20ms
+    on_click:
+      - max_length: 1s
+        then:
+          - select.next: display_mode
+
+# Every LED on, for comparing brightness. Turns itself off after 5 minutes.
+switch:
+  - platform: template
+    id: light_all
+    name: Light all
+    optimistic: true
+    restore_mode: ALWAYS_OFF
+    on_turn_on:
+      - script.execute: light_all_timeout
+    on_turn_off:
+      - script.stop: light_all_timeout
+
+light:
+  - platform: monochromatic
+    name: Display
+    output: vk_brightness
+    gamma_correct: 2.8
+    default_transition_length: 0s
+    restore_mode: RESTORE_DEFAULT_ON
+    initial_state:
+      state: true
+      brightness: 50%
+  - platform: rgb
+    name: Status LED
+    red: status_red
+    green: status_green
+    blue: status_blue
+    restore_mode: RESTORE_DEFAULT_OFF
+
+text:
+  - platform: template
+    id: display_text
+    name: Display text
+    mode: text
+    max_length: 8
+    optimistic: true
+    initial_value: ""
