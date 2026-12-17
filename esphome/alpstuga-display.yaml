@@ -17,7 +17,7 @@
 #
 # "Display mode": time (24 h or 12 h with AM/PM, blinking colon), temperature,
 # humidity, PM2.5 or CO2, each with its icon. A non-empty "Display text" wins.
-# Temperature, humidity, PM2.5 and CO2 are fake template values for now.
+# The values come from the SEN63C, on the same I2C bus as the display.
 substitutions:
   # Same device name as vk16d32-probe.yaml: it is the same S3.
   name: vk16d32-probe
@@ -77,6 +77,26 @@ captive_portal:
 time:
   - platform: homeassistant
     id: ha_time
+    # Fan cleaning every "Fan cleaning interval" days (default 7). The time of the last
+    # cleaning is kept in flash, so a reboot or an OTA update does not restart the
+    # interval. Checked once an hour.
+    on_time:
+      - seconds: 0
+        minutes: 0
+        then:
+          - lambda: |-
+              auto now = id(ha_time).now();
+              if (!now.is_valid())
+                return;
+              uint32_t ts = now.timestamp;
+              if (id(last_fan_clean) == 0) {
+                id(last_fan_clean) = ts;  // first start: count the interval from now
+                id(last_fan_clean_sensor).update();
+                id(next_fan_clean_sensor).update();
+                return;
+              }
+              if (ts >= id(last_fan_clean) + (std::isnan(id(fan_clean_days).state) ? 7u : (uint32_t) id(fan_clean_days).state) * 86400u)
+                id(fan_clean).execute();
 
 i2c:
   sda: ${sda_pin}
@@ -198,29 +218,64 @@ button:
       - lambda: |-
           rock_dodge::game.press(1, millis());
           id(front).update();
-
-# Fake values for now: replace each with a homeassistant (or sen6x) sensor, same id.
+  # Fan cleaning now. It also restarts the 7 days of the automatic cleaning.
+  - platform: template
+    name: Fan Cleaning
+    on_press:
+      - script.execute: fan_clean
+# The ALPSTUGA's own SEN63C, on the same I2C bus as the display (address 0x6B, the
+# display is at 0x42). The display modes show these values.
 sensor:
+  - platform: sen6x
+    type: SEN63C
+    update_interval: 10s
+    id: my_sen6x
+    temperature:
+      id: temperature
+      name: Temperature
+      accuracy_decimals: 1
+    humidity:
+      id: humidity
+      name: Humidity
+      accuracy_decimals: 0
+    co2:
+      id: co2
+      name: CO2
+    pm_1_0:
+      name: PM1.0
+      accuracy_decimals: 1
+    pm_2_5:
+      id: pm_2_5
+      name: PM2.5
+      accuracy_decimals: 1
+    pm_4_0:
+      name: PM4.0
+      accuracy_decimals: 1
+    pm_10_0:
+      name: PM10
+      accuracy_decimals: 1
+  # Times of the last and the next fan cleaning, for Home Assistant (unknown until the
+  # S3 has the time once). The float holds the Unix time to approximately 2 minutes.
   - platform: template
-    id: temperature
-    internal: true
-    lambda: "return 21.5;"
-    update_interval: 60s
+    id: last_fan_clean_sensor
+    name: Last fan cleaning
+    device_class: timestamp
+    entity_category: diagnostic
+    update_interval: 1h
+    lambda: |-
+      if (id(last_fan_clean) == 0)
+        return NAN;
+      return id(last_fan_clean);
   - platform: template
-    id: humidity
-    internal: true
-    lambda: "return 45.0;"
-    update_interval: 60s
-  - platform: template
-    id: pm_2_5
-    internal: true
-    lambda: "return 12.0;"
-    update_interval: 60s
-  - platform: template
-    id: co2
-    internal: true
-    lambda: "return 650.0;"
-    update_interval: 60s
+    id: next_fan_clean_sensor
+    name: Next fan cleaning
+    device_class: timestamp
+    entity_category: diagnostic
+    update_interval: 1h
+    lambda: |-
+      if (id(last_fan_clean) == 0)
+        return NAN;
+      return id(last_fan_clean) + (std::isnan(id(fan_clean_days).state) ? 7u : (uint32_t) id(fan_clean_days).state) * 86400u;
 
 # Display light: off = display-on bit cleared and the enable lines low. On = display
 # on; the slider sets only the PWM duty on the enable lines. The LED current stays at
@@ -268,8 +323,29 @@ globals:
   - id: main_duty
     type: float
     initial_value: "0.0"
+  # Unix time of the last fan cleaning, kept in flash (0 = not known yet).
+  - id: last_fan_clean
+    type: uint32_t
+    restore_value: true
+    initial_value: "0"
 
 script:
+  # The SEN63C cleans its fan only in idle mode: stop, clean (10 s), start again.
+  # The CO2 value needs approximately 24 s after the start.
+  - id: fan_clean
+    mode: single
+    then:
+      - lambda: |-
+          auto now = id(ha_time).now();
+          if (now.is_valid())
+            id(last_fan_clean) = now.timestamp;
+      - component.update: last_fan_clean_sensor
+      - component.update: next_fan_clean_sensor
+      - sen6x.stop_measurement: my_sen6x
+      - delay: 2s
+      - sen6x.start_fan_cleaning: my_sen6x
+      - delay: 11s
+      - sen6x.start_measurement: my_sen6x
   # Digit 4 gets the main duty scaled by "Digit 4 brightness".
   - id: apply_digit4
     then:
@@ -286,6 +362,21 @@ script:
 
 # Digit 4 has more LEDs and looks brighter: its enable line has its own PWM.
 number:
+  - platform: template
+    id: fan_clean_days
+    name: Fan cleaning interval
+    entity_category: config
+    icon: mdi:fan-clock
+    unit_of_measurement: d
+    mode: box
+    min_value: 1
+    max_value: 30
+    step: 1
+    initial_value: 7
+    optimistic: true
+    restore_value: true
+    on_value:
+      - component.update: next_fan_clean_sensor
   - platform: template
     id: digit4_level
     name: Digit 4 brightness
