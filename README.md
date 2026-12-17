@@ -734,7 +734,9 @@ The Home Assistant entities:
 | **Display text** | Shows this text in place of the display mode. When the text is empty, the display shows the display mode. |
 | **Top button** | The top button (K5). A short push selects the next display mode. |
 | Temperature, Humidity, CO2, PM1.0, PM2.5, PM4.0, PM10 | The values of the SEN63C. |
-| **Fan Cleaning** | Cleans the fan of the SEN63C for 10 s. The firmware also cleans the fan automatically every 7 days. |
+| **Fan Cleaning** | Cleans the fan of the SEN63C for 10 s. |
+| **Fan cleaning interval** | The firmware cleans the fan automatically after this number of days (1 to 30). The default is 7. |
+| **Last fan cleaning**, **Next fan cleaning** | The times of the last and the next fan cleaning. |
 | **Game left**, **Game right** | Move the ship in Rock Dodge. |
 | **Digit 4 brightness** | Sets the duty cycle of enable line D, as a percentage of the other enable lines. The default is 50 %. |
 | **Digit 4 test**, **Light all** | Tools to find and compare LEDs. Light all goes off after 5 minutes. |

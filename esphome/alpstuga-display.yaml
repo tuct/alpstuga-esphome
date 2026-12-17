@@ -77,8 +77,9 @@ captive_portal:
 time:
   - platform: homeassistant
     id: ha_time
-    # Fan cleaning every 7 days. The time of the last cleaning is kept in flash, so a
-    # reboot or an OTA update does not restart the 7 days. Checked once an hour.
+    # Fan cleaning every "Fan cleaning interval" days (default 7). The time of the last
+    # cleaning is kept in flash, so a reboot or an OTA update does not restart the
+    # interval. Checked once an hour.
     on_time:
       - seconds: 0
         minutes: 0
@@ -89,10 +90,12 @@ time:
                 return;
               uint32_t ts = now.timestamp;
               if (id(last_fan_clean) == 0) {
-                id(last_fan_clean) = ts;  // first start: count 7 days from now
+                id(last_fan_clean) = ts;  // first start: count the interval from now
+                id(last_fan_clean_sensor).update();
+                id(next_fan_clean_sensor).update();
                 return;
               }
-              if (ts - id(last_fan_clean) >= 7 * 24 * 3600)
+              if (ts >= id(last_fan_clean) + (std::isnan(id(fan_clean_days).state) ? 7u : (uint32_t) id(fan_clean_days).state) * 86400u)
                 id(fan_clean).execute();
 
 i2c:
@@ -251,6 +254,28 @@ sensor:
     pm_10_0:
       name: PM10
       accuracy_decimals: 1
+  # Times of the last and the next fan cleaning, for Home Assistant (unknown until the
+  # S3 has the time once). The float holds the Unix time to approximately 2 minutes.
+  - platform: template
+    id: last_fan_clean_sensor
+    name: Last fan cleaning
+    device_class: timestamp
+    entity_category: diagnostic
+    update_interval: 1h
+    lambda: |-
+      if (id(last_fan_clean) == 0)
+        return NAN;
+      return id(last_fan_clean);
+  - platform: template
+    id: next_fan_clean_sensor
+    name: Next fan cleaning
+    device_class: timestamp
+    entity_category: diagnostic
+    update_interval: 1h
+    lambda: |-
+      if (id(last_fan_clean) == 0)
+        return NAN;
+      return id(last_fan_clean) + (std::isnan(id(fan_clean_days).state) ? 7u : (uint32_t) id(fan_clean_days).state) * 86400u;
 
 # Display light: off = display-on bit cleared and the enable lines low. On = display
 # on; the slider sets only the PWM duty on the enable lines. The LED current stays at
@@ -314,6 +339,8 @@ script:
           auto now = id(ha_time).now();
           if (now.is_valid())
             id(last_fan_clean) = now.timestamp;
+      - component.update: last_fan_clean_sensor
+      - component.update: next_fan_clean_sensor
       - sen6x.stop_measurement: my_sen6x
       - delay: 2s
       - sen6x.start_fan_cleaning: my_sen6x
@@ -335,6 +362,21 @@ script:
 
 # Digit 4 has more LEDs and looks brighter: its enable line has its own PWM.
 number:
+  - platform: template
+    id: fan_clean_days
+    name: Fan cleaning interval
+    entity_category: config
+    icon: mdi:fan-clock
+    unit_of_measurement: d
+    mode: box
+    min_value: 1
+    max_value: 30
+    step: 1
+    initial_value: 7
+    optimistic: true
+    restore_value: true
+    on_value:
+      - component.update: next_fan_clean_sensor
   - platform: template
     id: digit4_level
     name: Digit 4 brightness
