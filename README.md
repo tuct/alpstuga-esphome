@@ -33,7 +33,7 @@
 
 > [!NOTE]
 > **Is the MCU of your ALPSTUGA defective?** You can use the display with an ESP32-S3. The
-> display then shows the time, values from Home Assistant or a game. Refer to
+> display then shows the time, the values of the SEN63C or a game. Refer to
 > [Full control with ESP32](#full-control-with-esp32).
 >
 > <a href="https://youtu.be/5HMRz7VVfkw"><img src="https://img.youtube.com/vi/5HMRz7VVfkw/hqdefault.jpg" width="360" alt="Video: Rock Dodge on the ALPSTUGA display"></a>
@@ -583,11 +583,12 @@ I²C bus of the sensor is on the cable to the sensor. Refer to [Wiring](#wiring)
 I damaged the MCU (MG24) of my first ALPSTUGA. The display was still good, thus I
 connected a [Seeed XIAO ESP32-S3](https://www.seeedstudio.com/XIAO-ESP32S3-p-5627.html) to
 the main board. The XIAO ESP32-S3 controls the display, the status LED and the top button
-directly. The display shows the time, values from Home Assistant or a game.
+directly. It also reads the SEN63C. The display shows the time, the values of the SEN63C or
+a game.
 
 This modification is different from the modification above. It replaces the IKEA firmware
-completely. Matter does not operate, and no device reads the SEN63C. Do this modification
-only on a unit with a defective MCU.
+completely, and Matter does not operate. Do this modification only on a unit with a
+defective MCU.
 
 [![Video: Rock Dodge on the ALPSTUGA display](https://img.youtube.com/vi/5HMRz7VVfkw/hqdefault.jpg)](https://youtu.be/5HMRz7VVfkw)
 
@@ -599,6 +600,7 @@ only on a unit with a defective MCU.
 | Enable lines A to E | Five transistor stages. They supply power to the display LEDs. Before, the MG24 controlled them. | Connected |
 | Status LED (LED_RGB) | A red, green and blue LED. Each color has its own resistor. | Connected |
 | Top button (K5) | A push button. | Connected |
+| SEN63C | The air quality sensor. It is on the same I²C bus as the display, address `0x6B`. | Connected |
 | Bottom buttons (K1 to K4) | Four push buttons. | Not connected |
 | LED_Pair | The LED below the status LED. The VK16D32 does not control it. | Not connected |
 | Light sensor | Possibly the part below the black foam, at the top center of the LED board. | Not found on the main board |
@@ -606,23 +608,33 @@ only on a unit with a defective MCU.
 
 ### ESP32 wiring
 
+![Wiring diagram: the XIAO ESP32-S3, seen from below, with a wire to each point on the ALPSTUGA main board, to the USB-C input of the ALPSTUGA and to the SEN63C](images/esp32-s3-wiring.jpg)
+
+The board points in detail:
+
 <img src="./images/esp32-display-wiring.jpg" width="720" alt="The ALPSTUGA main board with the MG24 removed: markers for the five enable lines A to E and their transistors, the I2C pads R14 and R15 and the pins 11 and 12 of the VK16D32 (U3), the status LED resistors R3, R4 and R5, R23 for LED_Pair, the buttons K1 to K5, and a legend with the XIAO ESP32-S3 pins">
 
 All connection points are on the MG24 side of the resistors.
 
 | Signal | Connection point | XIAO ESP32-S3 pin |
 |---|---|---|
-| SDA | R14, or U3 pin 11 | D4 (GPIO5) |
-| SCL | R15, or U3 pin 12 | D3 (GPIO4) |
+| +5 V | +5 V solder point of the USB-C input of the ALPSTUGA | 5V |
+| SEN63C VDD | SEN63C cable, wire 1 (red) | 3V3 |
+| SDA | R14, or U3 pin 11, and SEN63C cable wire 3 | D4 (GPIO5) |
+| SCL | R15, or U3 pin 12, and SEN63C cable wire 4 | D3 (GPIO4) |
 | Enable lines A, B, C, E | R19 (A, Q9), R26 (B, Q10), R16 (C, Q1 to Q3), R28 (E, Q4) | D5 (GPIO6), PWM |
-| Enable line D | The pad adjacent to R24 (Q5 to Q8) | D1 (GPIO2), PWM |
+| Enable line D | R20, R21 or R22 (Q5 to Q8), MG24 side | D1 (GPIO2), PWM |
 | Status LED, red | Left pad of R4 (820 Ω) | D8 (GPIO7) |
 | Status LED, green | Left pad of R3 (510 Ω) | D9 (GPIO8) |
 | Status LED, blue | Left pad of R5 (390 Ω) | D10 (GPIO9) |
 | Top button (K5) | Right pad of C22 | D2 (GPIO3) |
-| GND | GND | GND |
+| GND | GND of the USB-C input, and SEN63C cable wire 2 | GND |
 
 > [!CAUTION]
+> Supply power only through the USB-C port of the XIAO ESP32-S3. Do not connect a cable to
+> the USB-C port of the ALPSTUGA at the same time. The 5V pin of the XIAO connects to the
+> same +5 V line.
+>
 > Do not connect the enable lines to 3.3 V when the XIAO ESP32-S3 controls them. This can
 > cause damage to the GPIO pins.
 >
@@ -721,12 +733,15 @@ The Home Assistant entities:
 | **Clock format** | Selects 24 h, or 12 h with the AM and PM marks. |
 | **Display text** | Shows this text in place of the display mode. When the text is empty, the display shows the display mode. |
 | **Top button** | The top button (K5). A short push selects the next display mode. |
+| Temperature, Humidity, CO2, PM1.0, PM2.5, PM4.0, PM10 | The values of the SEN63C. |
+| **Fan Cleaning** | Cleans the fan of the SEN63C for 10 s. The firmware also cleans the fan automatically every 7 days. |
 | **Game left**, **Game right** | Move the ship in Rock Dodge. |
 | **Digit 4 brightness** | Sets the duty cycle of enable line D, as a percentage of the other enable lines. The default is 50 %. |
 | **Digit 4 test**, **Light all** | Tools to find and compare LEDs. Light all goes off after 5 minutes. |
 
-The temperature, humidity, PM2.5 and CO₂ values are fixed test values. To show real values,
-replace each template sensor with a `homeassistant` sensor. Use the same id.
+The display modes show the values of the SEN63C. The configuration uses the ESPHome
+`sen6x` component. It reads the sensor every 10 s. After start-up, the first values come
+after approximately 60 s.
 
 **Rock Dodge** is a small game. The ship is the bottom segment of a digit. Rocks fall from
 the top segment, through the middle segment, to the bottom segment. Move the ship to the
