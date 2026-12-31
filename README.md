@@ -787,11 +787,12 @@ vk16d32:
 
 ## More projects
 
-My other projects for air quality devices with ESPHome and Home Assistant:
+My other projects with ESPHome and Home Assistant:
 
 - [tuct/levoit](https://github.com/tuct/levoit): local ESPHome firmware for Levoit air purifiers and humidifiers
 - [tuct/levoit-esphome-ha](https://github.com/tuct/levoit-esphome-ha): adds Levoit devices step by step and keeps their firmware up to date
 - [tuct/room-climate-ha](https://github.com/tuct/room-climate-ha): shows the climate and air quality of a room, with its purifiers, humidifiers and thermostat
+- [tuct/group-manager-ha](https://github.com/tuct/group-manager-ha): shows what controls your lights, and puts Zigbee, Matter and Wi-Fi lights in one group
 
 ## Disclaimer
 
