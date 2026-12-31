@@ -14,7 +14,8 @@
     ["More projects", [
       ["Levoit ESPHome: local firmware", "https://tuct.github.io/levoit/"],
       ["Levoit ESPHome for Home Assistant", "https://tuct.github.io/levoit-esphome-ha/"],
-      ["Room Climate for Home Assistant", "https://tuct.github.io/room-climate-ha/"]
+      ["Room Climate for Home Assistant", "https://tuct.github.io/room-climate-ha/"],
+      ["Group Manager for Home Assistant", "https://tuct.github.io/group-manager-ha/"]
     ]]
   ]
 }
